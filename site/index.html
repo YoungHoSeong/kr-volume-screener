@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>거래량 급증 초기 종목 스크리너</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --ink: #15181d; --sub: #5b6470; --line: #e3e6ea;
+    --accent: #2b59c3; --up: #d6303a; --down: #1f63d1; --warn-bg: #fff6e0; --warn: #8a5a00;
+    --t1: #0e7a4f; --t1-bg: #e3f5ec; --t2: #2b59c3; --t2-bg: #e7eefc; --t3: #a3361c; --t3-bg: #fbe9e4;
+    --bar: #dfe3e8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1216; --card: #171b21; --ink: #e8ebef; --sub: #98a2ae; --line: #2a3038;
+      --accent: #7aa2ff; --up: #ff6b72; --down: #6ea8ff; --warn-bg: #2d2513; --warn: #f2c46b;
+      --t1: #5fd3a0; --t1-bg: #143026; --t2: #8fb0ff; --t2-bg: #18233d; --t3: #ff9a82; --t3-bg: #36190f;
+      --bar: #2a3038;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", sans-serif;
+    -webkit-font-smoothing: antialiased; padding-bottom: env(safe-area-inset-bottom);
+  }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 16px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 19px; margin: 4px 0; letter-spacing: -0.3px; }
+  .sub { color: var(--sub); font-size: 13px; }
+  select {
+    font: inherit; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--card); color: var(--ink); min-height: 40px;
+  }
+  .warn {
+    background: var(--warn-bg); color: var(--warn); border-radius: 12px; padding: 10px 12px;
+    font-size: 13px; margin: 14px 0 0;
+  }
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 14px 0; }
+  .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+  .stat b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--sub); font-size: 12px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 10px 0;
+  }
+  .row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .name { font-size: 17px; font-weight: 700; letter-spacing: -0.3px; }
+  .code { color: var(--sub); font-size: 12px; margin-left: 6px; font-weight: 400; }
+  .score { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .score small { font-size: 12px; color: var(--sub); font-weight: 500; }
+  .tier { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; margin-right: 6px; }
+  .tier.t1 { color: var(--t1); background: var(--t1-bg); }
+  .tier.t2 { color: var(--t2); background: var(--t2-bg); }
+  .tier.t3 { color: var(--t3); background: var(--t3-bg); }
+  .price { font-variant-numeric: tabular-nums; margin-top: 2px; }
+  .up { color: var(--up); } .down { color: var(--down); }
+  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px 16px; margin-top: 12px; font-size: 13px; }
+  .grid div { display: flex; justify-content: space-between; border-bottom: 1px dashed var(--line); padding: 3px 0; }
+  .grid dt { color: var(--sub); }
+  .grid dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
+  .bars { margin-top: 12px; display: grid; gap: 5px; }
+  .bar { display: grid; grid-template-columns: 72px 1fr 44px; align-items: center; gap: 8px; font-size: 12px; }
+  .bar .track { height: 7px; background: var(--bar); border-radius: 4px; overflow: hidden; }
+  .bar .fill { height: 100%; background: var(--accent); border-radius: 4px; }
+  .bar .v { text-align: right; color: var(--sub); font-variant-numeric: tabular-nums; }
+  details { margin-top: 10px; font-size: 13px; }
+  summary { cursor: pointer; color: var(--accent); padding: 6px 0; }
+  .levels { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin-top: 6px; }
+  .lv { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; }
+  .lv span { display: block; color: var(--sub); font-size: 11px; }
+  .lv b { font-variant-numeric: tabular-nums; }
+  .disc { font-size: 12px; color: var(--sub); }
+  .flag { margin-top: 8px; font-size: 12px; color: var(--warn); }
+  .empty { text-align: center; padding: 28px 12px; color: var(--sub); }
+  .empty b { display: block; color: var(--ink); font-size: 16px; margin-bottom: 4px; }
+  h2 { font-size: 15px; margin: 22px 0 8px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { background: var(--card); border: 1px solid var(--line); border-radius: 999px; padding: 4px 10px; font-size: 12px; }
+  footer { margin: 28px 0 12px; font-size: 12px; color: var(--sub); }
+  @media (max-width: 480px) {
+    .grid { grid-template-columns: 1fr; }
+    .stat b { font-size: 18px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>거래량 급증 초기 종목</h1>
+      <div class="sub" id="gen"></div>
+    </div>
+    <select id="date" aria-label="기준일"></select>
+  </header>
+  <div id="warn"></div>
+  <div class="stats" id="stats"></div>
+  <div id="list"></div>
+  <h2>제외 사유</h2>
+  <div class="chips" id="excl"></div>
+  <footer id="foot"></footer>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const fmtD = (d) => `${d.slice(0,4)}.${d.slice(4,6)}.${d.slice(6,8)}`;
+const num = (x) => x == null ? "확인 불가" : Math.round(x).toLocaleString("ko-KR");
+const pct = (x, d = 1) => x == null ? "확인 불가" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(d)}%`;
+const eok = (x) => {
+  if (x == null) return "확인 불가";
+  const v = x / 1e8, s = v > 0 ? "+" : v < 0 ? "-" : "";
+  return `${s}${Math.abs(v) < 10 ? Math.abs(v).toFixed(1) : Math.round(Math.abs(v)).toLocaleString("ko-KR")}억`;
+};
+const sign = (x) => x == null ? "" : x > 0 ? "up" : x < 0 ? "down" : "";
+
+let DATA = null;
+
+function tierClass(t) {
+  if (!t) return "t2";
+  if (t.includes("최우선")) return "t1";
+  if (t.includes("제외")) return "t3";
+  return "t2";
+}
+
+function kv(grid, label, value, cls) {
+  const d = el("div");
+  d.append(el("dt", null, label));
+  d.append(el("dd", cls || null, value));
+  grid.append(d);
+}
+
+function bar(box, label, v, max) {
+  const b = el("div", "bar");
+  b.append(el("span", null, label));
+  const t = el("div", "track"); const f = el("div", "fill");
+  f.style.width = `${Math.max(0, Math.min(100, (v / max) * 100))}%`;
+  t.append(f); b.append(t);
+  b.append(el("span", "v", `${v}/${max}`));
+  box.append(b);
+}
+
+function level(box, label, v) {
+  const d = el("div", "lv");
+  d.append(el("span", null, label));
+  d.append(el("b", null, v == null ? "-" : num(v)));
+  box.append(d);
+}
+
+function card(c) {
+  const k = el("div", "card");
+
+  const top = el("div", "row");
+  const left = el("div");
+  const tier = el("span", `tier ${tierClass(c["제안등급"])}`, c["제안등급"] || "");
+  left.append(tier);
+  const nm = el("span", "name", c["종목명"]);
+  nm.append(el("span", "code", `${c["종목코드"]} · ${c["시장"]}`));
+  left.append(nm);
+  const pr = el("div", "price");
+  pr.append(document.createTextNode(`${num(c["종가"])}원 `));
+  pr.append(el("span", sign(c["등락률"]), `${c["등락률"] >= 0 ? "+" : ""}${Number(c["등락률"]).toFixed(2)}%`));
+  left.append(pr);
+  top.append(left);
+  const sc = el("div", "score", String(c["총점"]));
+  sc.append(el("small", null, " /100"));
+  top.append(sc);
+  k.append(top);
+
+  const g = el("dl", "grid");
+  kv(g, "거래량 배수", `${Number(c["거래량배수"]).toFixed(2)}배`);
+  kv(g, "거래대금", `${Math.round(c["거래대금"] / 1e8).toLocaleString("ko-KR")}억`);
+  kv(g, "당일 / 20일 평균 거래량", `${num(c["당일거래량"])} / ${num(c["20일평균거래량"])}`);
+  kv(g, "회전율", c["회전율"] == null ? "확인 불가" : `${(c["회전율"] * 100).toFixed(2)}%`);
+  kv(g, "5일 / 20일 수익률", `${pct(c["수익률_5일"])} / ${pct(c["수익률_20일"])}`);
+  kv(g, "52주 고가 대비", c["52주고가대비"] == null ? "-" : `${(c["52주고가대비"] * 100).toFixed(1)}%`);
+  kv(g, "외국인 당일 / 5일", `${eok(c["외국인_당일"])} / ${eok(c["외국인_5일"])}`, sign(c["외국인_5일"]));
+  kv(g, "기관 당일 / 5일", `${eok(c["기관합계_당일"])} / ${eok(c["기관합계_5일"])}`, sign(c["기관합계_5일"]));
+  kv(g, "개인 5일", eok(c["개인_5일"]), sign(c["개인_5일"]));
+  kv(g, "MA 배열 · 종가위치", `${c["MA배열"]} · ${c["종가위치_당일range"]}`);
+  k.append(g);
+
+  const bars = el("div", "bars");
+  bar(bars, "거래량", c["점수_거래량"], 25);
+  bar(bars, "안정성", c["점수_안정성"], 20);
+  bar(bars, "수급", c["점수_수급"], 20);
+  bar(bars, "유동성", c["점수_유동성"], 15);
+  bar(bars, "기술", c["점수_기술"], 20);
+  k.append(bars);
+
+  const det = el("details");
+  det.append(el("summary", null, "지지·저항 레벨과 기관 세부"));
+  const lv = el("div", "levels");
+  level(lv, "매물대 지지", c["매물대_지지"]);
+  level(lv, "매물대 저항", c["매물대_저항"]);
+  level(lv, "20일 저점", c["최근20일저점"]);
+  level(lv, "20일 박스 상단", c["20일_박스상단"]);
+  level(lv, "MA20", c["MA20"]);
+  level(lv, "60일 고가", c["60일고가"]);
+  det.append(lv);
+  const g2 = el("dl", "grid");
+  for (const inv of ["연기금", "투신", "사모", "금융투자"]) kv(g2, `${inv} 5일`, eok(c[`${inv}_5일`]), sign(c[`${inv}_5일`]));
+  kv(g2, "저점 상승", c["저점상승여부"] == null ? "-" : c["저점상승여부"] ? "예" : "아니오");
+  kv(g2, "최근 10일 이전 급증일", String(c["최근10일_이전거래량급증일수"] ?? "-"));
+  det.append(g2);
+  k.append(det);
+
+  const risk = c["공시_리스크"];
+  if (risk && !String(risk).includes("확인 불가")) k.append(el("div", "flag", `공시: ${risk}`));
+  if (c["데이터경고"]) k.append(el("div", "flag", `데이터: ${c["데이터경고"]}`));
+  if (c["공시_목록"]) {
+    const d2 = el("details");
+    d2.append(el("summary", null, "최근 공시"));
+    for (const line of String(c["공시_목록"]).split(" | ")) d2.append(el("div", "disc", line));
+    k.append(d2);
+  }
+  return k;
+}
+
+function stat(box, label, v) {
+  const s = el("div", "stat");
+  s.append(el("b", null, v));
+  s.append(el("span", null, label));
+  box.append(s);
+}
+
+function render(date) {
+  const day = DATA.days.find((d) => d.date === date);
+  const m = day.meta;
+
+  const w = $("warn"); w.replaceChildren();
+  if (m["시장_캘린더_경고"]?.length) w.append(el("div", "warn", `⚠️ ${m["시장_캘린더_경고"].join(" · ")} — 이벤트성 거래량일 가능성이 있습니다.`));
+
+  const s = $("stats"); s.replaceChildren();
+  const tiers = day.candidates.reduce((a, c) => (a[tierClass(c["제안등급"])]++, a), { t1: 0, t2: 0, t3: 0 });
+  stat(s, "후보 종목", String(day.candidates.length));
+  stat(s, "최우선 관찰", String(tiers.t1));
+  stat(s, "거래량 기준", `${m["설정"]?.min_vol_ratio ?? "-"}배`);
+
+  const l = $("list"); l.replaceChildren();
+  if (!day.candidates.length) {
+    const e = el("div", "card empty");
+    e.append(el("b", null, "조건 충족 종목 없음"));
+    e.append(document.createTextNode("거래량이 급증했지만 아직 오르지 않은 종목이 이날은 없었습니다."));
+    l.append(e);
+  } else {
+    for (const c of day.candidates) l.append(card(c));
+  }
+
+  const x = $("excl"); x.replaceChildren();
+  const ents = Object.entries(day.excluded_summary || {});
+  if (!ents.length) x.append(el("span", "chip", "없음"));
+  for (const [k, v] of ents) x.append(el("span", "chip", `${k} ${v}건`));
+
+  const f = $("foot"); f.replaceChildren();
+  f.append(el("div", null, `기준일 ${fmtD(date)} · 생성 ${(m["생성시각"] || "-").replace("T", " ")}`));
+  f.append(el("div", null, `출처: ${Object.values(m["출처"] || {}).join(" / ")}`));
+  f.append(el("div", null, "공개 데이터 기반 스크리닝 결과이며 투자 권유가 아닙니다."));
+}
+
+fetch("data.json", { cache: "no-store" })
+  .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
+  .then((d) => {
+    DATA = d;
+    $("gen").textContent = `업데이트 ${d.generated} · ${d.days.length}거래일 보관`;
+    const sel = $("date");
+    for (const day of d.days) {
+      const o = el("option", null, `${fmtD(day.date)} · ${day.candidates.length}종목`);
+      o.value = day.date; sel.append(o);
+    }
+    const want = new URLSearchParams(location.search).get("d");
+    const first = d.days.some((x) => x.date === want) ? want : d.days[0]?.date;
+    if (!first) { $("list").append(el("div", "card empty", "아직 결과가 없습니다.")); return; }
+    sel.value = first; render(first);
+    sel.addEventListener("change", () => {
+      render(sel.value);
+      history.replaceState(null, "", `?d=${sel.value}`);
+    });
+  })
+  .catch((e) => { $("list").append(el("div", "card empty", `데이터를 불러오지 못했습니다 (${e.message}).`)); });
+</script>
+</body>
+</html>

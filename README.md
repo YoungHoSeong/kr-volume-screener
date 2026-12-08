@@ -42,3 +42,11 @@ python screener.py --date 20261208 # 특정일
 - 블록딜, 시간외 대량매매, 공매도, 대차잔고는 수집하지 않습니다.
 - 우선주는 종목코드 끝자리가 0이 아닌 것으로 걸러냅니다. 스팩, 리츠, 인프라펀드는 종목명 키워드로 걸러냅니다.
 - 1차 필터에서 탈락한 종목(거래대금 미달 등)은 `excluded.csv`에 기록되지 않습니다.
+
+## 대시보드 (GitHub Pages)
+
+매일 실행이 끝나면 `deploy` 잡이 `results/`를 모아 `site/data.json`을 만들고 Pages에 배포합니다.
+
+- 주소: https://younghoseong.github.io/kr-volume-screener/
+- 특정일 바로가기: `?d=20261208`
+- 최초 1회 설정: Settings → Pages → Source를 **GitHub Actions**로 지정 (무료 플랜은 레포가 public이어야 함)
