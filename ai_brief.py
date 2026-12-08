@@ -16,7 +16,8 @@ from pathlib import Path
 
 import pandas as pd
 
-API_URL = "https://api.anthropic.com/v1/messages"
+# 프록시(자체 LLM 게이트웨이 등)를 쓸 때는 ANTHROPIC_BASE_URL 을 지정 (예: https://llm.example.com)
+API_URL = os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com").rstrip("/") + "/v1/messages"
 MODEL = os.getenv("AI_MODEL", "claude-sonnet-5-5")
 MAX_SEARCHES = int(os.getenv("AI_MAX_SEARCHES", "8"))
 SPLIT = "===TELEGRAM==="
@@ -121,7 +122,19 @@ def run_brief(ctx: dict, caller=call_claude) -> tuple[str, str, list[dict]]:
               "user_location": {"type": "approximate", "country": "KR", "timezone": "Asia/Seoul"}}]
     texts, sources = [], {}
     for _ in range(4):                                   # pause_turn 이어받기
-        resp = caller({"model": MODEL, "max_tokens": 4000, "system": SYSTEM, "messages": messages, "tools": tools})
+        payload = {"model": MODEL, "max_tokens": 4000, "system": SYSTEM, "messages": messages}
+        if tools:
+            payload["tools"] = tools
+        try:
+            resp = caller(payload)
+        except RuntimeError as e:
+            # 프록시가 웹 검색(서버 도구)을 지원하지 않으면 검색 없이 재시도
+            if tools and "tool" in str(e).lower():
+                print(f"웹 검색 미지원으로 판단, 검색 없이 재시도: {e}", file=sys.stderr)
+                tools = []
+                messages[0]["content"] += "\n\n(이번 실행은 웹 검색을 쓸 수 없다. 뉴스·공시는 모두 '확인 불가'로 표시하라.)"
+                continue
+            raise
         for b in resp.get("content", []):
             if b.get("type") == "text":
                 texts.append(b.get("text", ""))

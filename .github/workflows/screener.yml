@@ -54,6 +54,7 @@ jobs:
         continue-on-error: true      # AI 실패가 스크리너 결과 저장을 막지 않게
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}   # 비우면 api.anthropic.com
         run: python ai_brief.py
 
       - name: Report + Telegram

@@ -69,7 +69,7 @@ python screener.py --date 20261208 # 특정일
 
 `ai_brief.py`가 매일 스크리너 결과를 Claude API에 넘겨 브리핑을 만듭니다 (웹 검색으로 후보 종목 최근 2주 뉴스·공시 확인).
 
-- 시크릿 `ANTHROPIC_API_KEY` 필요 (console.anthropic.com 발급, Claude 구독과 별도 과금)
+- 시크릿 `ANTHROPIC_API_KEY` 필요 (console.anthropic.com 발급, Claude 구독과 별도 과금). 자체 게이트웨이를 쓰면 `ANTHROPIC_BASE_URL`에 주소, `ANTHROPIC_API_KEY`에 게이트웨이 키
 - 모델 변경: 환경변수 `AI_MODEL` (기본 `claude-sonnet-5-5`), 검색 횟수 `AI_MAX_SEARCHES` (기본 8)
 - 결과: `results/<날짜>/ai_brief.md` → 대시보드 "AI 브리핑" 탭, 텔레그램 두 번째 메시지
 - 실패해도 스크리너·대시보드는 정상 진행 (`continue-on-error`)

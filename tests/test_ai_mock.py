@@ -31,4 +31,13 @@ assert calls[0]["tools"][0]["type"] == "web_search_20250305"
 assert "===TELEGRAM===" not in brief and "펌텍코리아" in brief
 assert tele.startswith("펌텍코리아")
 assert src == [{"title": "기사 A", "url": "https://example.com/a"}], src
+# 프록시가 도구를 거부하면 검색 없이 재시도
+c2 = []
+def no_tools(payload):
+    c2.append(payload)
+    if "tools" in payload:
+        raise RuntimeError("API 400: tools are not supported")
+    return {"stop_reason": "end_turn", "content": [{"type": "text", "text": "## 한 줄 요약\n검색 없음"}]}
+b2, _, _ = A.run_brief(A.build_context(Path("/tmp/scr_out")), caller=no_tools)
+assert len(c2) == 2 and "tools" not in c2[1] and "확인 불가" in c2[1]["messages"][0]["content"]
 print(brief); print("---"); print(tele); print("OK")
