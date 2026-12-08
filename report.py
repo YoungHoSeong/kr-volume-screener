@@ -17,7 +17,9 @@ import pandas as pd
 PAGE_URL = "https://younghoseong.github.io/kr-volume-screener/"
 ORDER = [("surge", "거래량 급증", "candidates.csv"),
          ("quiet", "조용한 매집", "candidates_quiet.csv"),
-         ("dryup", "거래량 고갈 후 첫 증가", "candidates_dryup.csv")]
+         ("dryup", "거래량 고갈 후 첫 증가", "candidates_dryup.csv"),
+         ("reversal", "추세 전환", "candidates_reversal.csv"),
+         ("pullback", "눌림목", "candidates_pullback.csv")]
 
 CATS = [("거래량배수", "거래량 부족"), ("5일 누적", "5일 상승 과다"), ("20일 누적", "20일 상승 과다"),
         ("테마성", "테마성 급등"), ("최근 5일 내", "5일 내 급등일"), ("52주", "52주 신고가 근접"),
@@ -56,8 +58,20 @@ def read(p: Path) -> pd.DataFrame:
 def load(d: Path):
     meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
     cands = {k: read(d / f) for k, _, f in ORDER}
+    cands["_sectors"] = read(d / "sectors.csv")
     exc = read(d / "excluded.csv")
     return meta, cands, exc
+
+
+def sector_lines(sec: pd.DataFrame, states=("하락→전환 시도", "상승 추세 눌림")) -> list[str]:
+    out = []
+    if sec.empty:
+        return out
+    for st in states:
+        sub = sec[sec["상태"] == st]
+        if not sub.empty:
+            out.append(f"{st}: " + ", ".join(f"{r['업종']}({pct(r['수익률_20일'])})" for _, r in sub.iterrows()))
+    return out
 
 
 def key_line(k: str, r) -> str:
@@ -66,6 +80,12 @@ def key_line(k: str, r) -> str:
     if k == "quiet":
         return (f"합산순매수 {int(r['합산순매수_연속일'])}일 연속 · 10일 {won(r.get('합산순매수_10일'))} "
                 f"(시총 {r['합산순매수_10일_시총비']:.2%}) · 박스폭 {r['20일_박스폭']:.1%}")
+    if k == "reversal":
+        return (f"52주고가 {r['52주고가대비']:.0%} · 120일저점 {pct(r['120일저점대비'])} · MA120 {pct(r['MA120대비'])} · "
+                f"MA20 {pct(r['MA20_기울기5'])}/5일")
+    if k == "pullback":
+        return (f"60일 {pct(r['수익률_60일'])} · 고점대비 {pct(r['20일고점대비'])} · MA20 {pct(r['MA20대비'])} · "
+                f"거래량 {r['거래량_5대20']:.2f}")
     return (f"거래량 {r['거래량배수']:.1f}x · 고갈 {r['거래량_20대120']:.2f} · "
             f"BB폭 하위 {r['BB폭_분위']:.0%} · {'양봉' if r['양봉여부'] else '음봉'}")
 
@@ -75,6 +95,13 @@ def markdown(meta, cands, exc) -> str:
     if meta["시장_캘린더_경고"]:
         L += ["> ⚠️ " + " · ".join(meta["시장_캘린더_경고"]) + " — 이벤트성 거래량 가능성", ""]
     strat = meta.get("전략", {})
+    sec = cands.get("_sectors", pd.DataFrame())
+    if not sec.empty:
+        L += ["## 업종 추세", "", "| 상태 | 업종 | 시장 | 5일 | 20일 | 시장대비 20일 | MA 배열 |", "|---|---|---|---|---|---|---|"]
+        for _, r in sec.iterrows():
+            L.append(f"| {r['상태']} | {r['업종']} | {r['시장']} | {pct(r['수익률_5일'])} | {pct(r['수익률_20일'])} | "
+                     f"{pct(r.get('시장대비_20일'))} | {r['MA배열']} |")
+        L.append("")
     for k, name, _ in ORDER:
         df = cands[k]
         L += [f"## {name} ({len(df)})", ""]
@@ -100,11 +127,15 @@ def telegram_text(meta, cands) -> str:
     lines = [f"📊 초기 수급 스크리너 {meta['기준일']}"]
     if meta["시장_캘린더_경고"]:
         lines.append("⚠️ " + " · ".join(meta["시장_캘린더_경고"]))
+    sl = sector_lines(cands.get("_sectors", pd.DataFrame()))
+    if sl:
+        lines += ["", "■ 업종"] + [f"  {x}" for x in sl]
     for k, name, _ in ORDER:
         df = cands[k]
         lines += ["", f"■ {name} {len(df)}종목"]
         for _, r in df.head(5).iterrows():
-            lines.append(f"[{r['제안등급']}] {r['종목명']} {r['종목코드']} · {r['총점']}점 · "
+            sec_name = f" [{r['업종']}]" if nz(r.get("업종")) else ""
+            lines.append(f"[{r['제안등급']}] {r['종목명']} {r['종목코드']}{sec_name} · {r['총점']}점 · "
                          f"{r['종가']:,}원 {r['등락률']:+.2f}%\n  {key_line(k, r)}")
         if len(df) > 5:
             lines.append(f"  외 {len(df) - 5}종목")

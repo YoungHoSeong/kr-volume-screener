@@ -51,7 +51,7 @@ class Config:
     q_min_value: int = 3_000_000_000             # 거래대금 30억 이상
     q_min_streak: int = 5                        # 외국인+기관 합산 순매수 연속일
     q_min_flow_ratio: float = 0.002              # 10일 누적 순매수 / 시총 0.2% 이상
-    q_max_box: float = 0.15                      # 20일 박스폭 15% 이하
+    q_max_box: float = 0.20                      # 20일 박스폭 20% 이하
     q_max_ret_10d: float = 0.05                  # 10일 수익률 ±5% 이내
     # 전략 C: 거래량 고갈 후 첫 증가
     d_min_value: int = 3_000_000_000             # 거래대금 30억 이상
@@ -60,6 +60,28 @@ class Config:
     d_min_ratio: float = 1.5                     # 당일 거래량배수 1.5 ~ min_vol_ratio 미만
     d_max_dry: float = 0.6                       # 직전20일/직전120일 평균 거래량 ≤ 0.6
     d_max_bb_pct: float = 0.2                    # 전일 BB폭이 120일 중 하위 20%
+    # 전략 D: 추세 전환 (하락 → 횡보/상승)
+    r_min_value: int = 3_000_000_000
+    r_chg_lower: float = -3.0
+    r_chg_upper: float = 5.0
+    r_ma60_fall: float = -0.05                   # MA60 이 60거래일 전보다 5% 이상 낮음 = 이전 하락 추세
+    r_max_hi52: float = 0.80                     # 종가 ≤ 52주 고가의 80%
+    r_max_above_ma120: float = 0.05              # 종가 ≤ MA120 × 1.05 (아직 초기)
+    r_max_ret_20d: float = 0.20
+    r_min_ma20_slope: float = 0.005              # MA20 5일 기울기 +0.5% 이상
+    r_min_off_low: float = 0.05                  # 120일 저점 대비 +5% 이상 반등
+    r_min_vs_ma60: float = -0.05                 # 종가 ≥ MA60 × 0.95 (중기선 접근)
+    # 전략 E: 눌림목 (상승 추세 중 조정)
+    p_min_value: int = 3_000_000_000
+    p_min_ret_60d: float = 0.15                  # 60일 수익률 15% 이상 = 상승 추세
+    p_pull_min: float = -0.15                    # 20일 고점 대비 -15% ~ -5%
+    p_pull_max: float = -0.05
+    p_max_above_ma20: float = 0.03               # MA60 ≤ 종가 ≤ MA20 × 1.03
+    p_max_vol_5v20: float = 0.9                  # 최근 5일 평균 거래량 / 그 이전 20일 평균 ≤ 0.9
+    # 업종 지수
+    sector_exclude: tuple = ("코스피", "코스닥", "KOSPI", "KOSDAQ", "KRX", "대형", "중형", "소형", "200", "100",
+                             "150", "50", "배당", "우량", "벤처", "글로벌", "기술성장", "외국", "TOP", "프리미어",
+                             "지배구조", "레버리지", "인버스", "선물", "동일가중", "ESG", "중견", "신성장", "밸류업")
 
 
 DART_RISK_KEYWORDS = {
@@ -106,6 +128,21 @@ class MarketData:
         """투자자별 종목 순매수. 순매수거래대금(원) 사용"""
         self._wait()
         return self.stock.get_market_net_purchases_of_equities_by_ticker(start, end, market, investor)
+
+    def index_list(self, d: str, market: str) -> list[str]:
+        self._wait()
+        return self.stock.get_index_ticker_list(d, market=market)
+
+    def index_name(self, t: str) -> str:
+        return self.stock.get_index_ticker_name(t)
+
+    def index_ohlcv(self, start: str, end: str, t: str) -> pd.DataFrame:
+        self._wait()
+        return self.stock.get_index_ohlcv_by_date(start, end, t)
+
+    def index_members(self, t: str, d: str) -> list[str]:
+        self._wait()
+        return self.stock.get_index_portfolio_deposit_file(t, d)
 
     def nearest_business_day(self, d: str) -> str:
         return self.stock.get_nearest_business_day_in_a_week(d, prev=True)
@@ -392,6 +429,170 @@ def score_dryup(r: dict) -> dict:
             "총점": dry + sq + candle + flow + tech}
 
 
+# ─────────────────────────────────────────────────────────────
+# 전략 D: 추세 전환 / 전략 E: 눌림목 / 업종 추세 상태
+# ─────────────────────────────────────────────────────────────
+def trend_metrics(h: pd.DataFrame) -> dict:
+    c, hi, lo, v = h["종가"], h["고가"], h["저가"], h["거래량"]
+    if len(h) < 181:
+        return {"MA120": None, "MA60_기울기60": None}
+    ma20, ma60, ma120 = (c.rolling(n).mean() for n in (20, 60, 120))
+    close = float(c.iloc[-1])
+    vol_prev = float(v.iloc[-25:-5].mean())
+    return {
+        "MA120": round(float(ma120.iloc[-1])),
+        "MA20_기울기5": round(float(ma20.iloc[-1] / ma20.iloc[-6] - 1), 4),
+        "MA60_기울기20": round(float(ma60.iloc[-1] / ma60.iloc[-21] - 1), 4),
+        "MA60_기울기60": round(float(ma60.iloc[-1] / ma60.iloc[-61] - 1), 4),
+        "MA60대비": round(close / float(ma60.iloc[-1]) - 1, 4),
+        "MA120대비": round(close / float(ma120.iloc[-1]) - 1, 4),
+        "MA20대비": round(close / float(ma20.iloc[-1]) - 1, 4),
+        "수익률_60일": round(close / float(c.iloc[-61]) - 1, 4),
+        "수익률_120일": round(close / float(c.iloc[-121]) - 1, 4),
+        "20일고점대비": round(close / float(hi.tail(20).max()) - 1, 4),
+        "120일저점대비": round(close / float(lo.tail(120).min()) - 1, 4),
+        "거래량_5대20": round(float(v.iloc[-5:].mean()) / vol_prev, 3) if vol_prev > 0 else None,
+    }
+
+
+def reversal_reject(r: dict, cfg: Config) -> str | None:
+    if r["거래대금"] < cfg.r_min_value:
+        return "거래대금 부족"
+    if r.get("MA60_기울기60") is None:
+        return "이력 부족"
+    if not (cfg.r_chg_lower < r["등락률"] < cfg.r_chg_upper):
+        return "등락률 범위 밖"
+    if not (r["MA60_기울기60"] <= cfg.r_ma60_fall and r["52주고가대비"] <= cfg.r_max_hi52):
+        return "이전 하락 추세 아님"
+    if not (r["종가"] > r["MA20"] and r["MA20_기울기5"] >= cfg.r_min_ma20_slope):
+        return "MA20 상승 전환 전"
+    if r["120일저점대비"] < cfg.r_min_off_low:
+        return "바닥 반등 미약"
+    if r["MA60대비"] < cfg.r_min_vs_ma60:
+        return "MA60과 거리 멂"
+    if not r["저점상승여부"]:
+        return "저점 상승 아님"
+    if r["MA120대비"] > cfg.r_max_above_ma120:
+        return "이미 장기선 위로 상승"
+    if r["수익률_20일"] > cfg.r_max_ret_20d:
+        return "20일 상승 과다"
+    if r["최근5일_최대일간상승"] >= cfg.spike_5d:
+        return "5일 내 급등일"
+    if r["최근20일_최대일간상승"] >= cfg.theme_spike_20d:
+        return "테마성 급등"
+    return None
+
+
+def pullback_reject(r: dict, cfg: Config) -> str | None:
+    if r["거래대금"] < cfg.p_min_value:
+        return "거래대금 부족"
+    if r.get("MA60_기울기60") is None:
+        return "이력 부족"
+    if not (cfg.chg_lower < r["등락률"] < cfg.chg_upper):
+        return "등락률 범위 밖"
+    if not (r["MA20"] > r["MA60"] > r["MA120"] and r["MA60_기울기20"] > 0 and r["수익률_60일"] >= cfg.p_min_ret_60d):
+        return "상승 추세 아님"
+    if not (cfg.p_pull_min <= r["20일고점대비"] <= cfg.p_pull_max):
+        return "조정폭 범위 밖"
+    if not (r["MA60"] <= r["종가"] <= r["MA20"] * (1 + cfg.p_max_above_ma20)):
+        return "지지 구간(MA20~MA60) 밖"
+    if r["거래량_5대20"] is None or r["거래량_5대20"] > cfg.p_max_vol_5v20:
+        return "조정 중 거래량 감소 아님"
+    if r["최근20일_최대일간상승"] >= cfg.theme_spike_20d * 1.5:
+        return "테마성 급등"
+    return None
+
+
+def score_reversal(r: dict) -> dict:
+    h52 = r["52주고가대비"]
+    depth = 20 if h52 <= 0.6 else 15 if h52 <= 0.7 else 10
+    lb = r["120일저점대비"]
+    base = 20 if 0.05 <= lb <= 0.20 else 12 if 0.20 < lb <= 0.35 else 10 if lb < 0.05 else 5
+    turn = (10 if r["종가"] >= r["MA60"] else 0) + (10 if r["MA20_기울기5"] >= 0.01 else 6)
+    flow = (10 if (r.get("외국인_5일") or 0) > 0 else 0) + (10 if (r.get("기관합계_5일") or 0) > 0 else 0)
+    vr = r.get("거래량_5대20") or 0
+    vol = 20 if vr >= 1.3 else 14 if vr >= 1.1 else 6
+    return {"점수_하락폭": depth, "점수_바닥": base, "점수_전환": turn, "점수_수급": flow, "점수_거래량": vol,
+            "총점": depth + base + turn + flow + vol}
+
+
+def score_pullback(r: dict) -> dict:
+    r60 = r["수익률_60일"]
+    trend = 20 if r60 >= 0.4 else 15 if r60 >= 0.25 else 10
+    pb = r["20일고점대비"]
+    depth = 20 if -0.12 <= pb <= -0.07 else 12
+    g = abs(r["MA20대비"])
+    sup = 20 if g <= 0.015 else 14 if g <= 0.03 else 8
+    vr = r["거래량_5대20"]
+    vol = 20 if vr <= 0.6 else 14 if vr <= 0.75 else 8
+    flow = (10 if (r.get("외국인_5일") or 0) > 0 else 0) + (10 if (r.get("기관합계_5일") or 0) > 0 else 0)
+    return {"점수_추세": trend, "점수_조정폭": depth, "점수_지지": sup, "점수_거래량": vol, "점수_수급": flow,
+            "총점": trend + depth + sup + vol + flow}
+
+
+def sector_state(t: dict) -> str:
+    if t.get("MA60_기울기60") is None:
+        return "데이터 부족"
+    up = t["MA20"] > t["MA60"] > t["MA120"] and t["MA60_기울기20"] > 0
+    if up and t["20일고점대비"] <= -0.03 and t["종가"] >= t["MA60"]:
+        return "상승 추세 눌림"
+    if up:
+        return "상승 추세"
+    if (t["MA60_기울기60"] < 0 or t["52주고가대비"] <= 0.85) and t["종가"] > t["MA20"] \
+            and t["MA20_기울기5"] > 0 and t["저점상승여부"]:
+        return "하락→전환 시도"
+    if t["MA20"] < t["MA60"] < t["MA120"]:
+        return "하락 추세"
+    return "횡보·혼조"
+
+
+def analyze_sectors(md: MarketData, d: str, start: str, cfg: Config) -> tuple[list[dict], dict[str, str]]:
+    """업종 지수별 추세 상태 + 종목→업종 매핑"""
+    rows, member_of = [], {}
+    bench = {}
+    for mkt, bt in (("KOSPI", "1001"), ("KOSDAQ", "2001")):
+        try:
+            bh = md.index_ohlcv(start, d, bt)
+            bench[mkt] = float(bh["종가"].iloc[-1] / bh["종가"].iloc[-21] - 1)
+        except Exception as e:  # noqa: BLE001
+            print(f"  벤치마크 실패 {bt}: {e!r}", file=sys.stderr)
+    for mkt in ("KOSPI", "KOSDAQ"):
+        try:
+            tickers = md.index_list(d, mkt)
+        except Exception as e:  # noqa: BLE001
+            print(f"  업종 목록 실패 {mkt}: {e!r}", file=sys.stderr)
+            continue
+        for it in tickers:
+            name = md.index_name(it)
+            if any(k in name for k in cfg.sector_exclude):
+                continue
+            try:
+                h = md.index_ohlcv(start, d, it)
+                if h.empty or len(h) < 61:
+                    continue
+                h = sanitize(h[["시가", "고가", "저가", "종가", "거래량"]])
+                m = compute_metrics(h, cfg)
+                tm = trend_metrics(h)
+                row = {"업종코드": it, "업종": name, "시장": mkt, "종가": round(float(h["종가"].iloc[-1]), 2),
+                       "등락률_당일": round(float(h["종가"].iloc[-1] / h["종가"].iloc[-2] - 1), 4),
+                       "수익률_5일": m["수익률_5일"], "수익률_20일": m["수익률_20일"],
+                       "시장대비_20일": round(m["수익률_20일"] - bench[mkt], 4) if mkt in bench else None,
+                       "52주고가대비": m["52주고가대비"], "MA배열": m["MA배열"], "저점상승여부": m["저점상승여부"],
+                       "MA20": m["MA20"], "MA60": m["MA60"], **tm}
+                row["상태"] = sector_state(row)
+                members = md.index_members(it, d)
+                row["구성종목수"] = len(members)
+                for c in members:
+                    member_of.setdefault(c, name)
+                rows.append(row)
+            except Exception as e:  # noqa: BLE001
+                print(f"  업종 분석 실패 {it} {name}: {e!r}", file=sys.stderr)
+    order = {"하락→전환 시도": 0, "상승 추세 눌림": 1, "상승 추세": 2, "횡보·혼조": 3, "하락 추세": 4, "데이터 부족": 5}
+    rows.sort(key=lambda r: (order.get(r["상태"], 9), -(r.get("시장대비_20일") or -9)))
+    print(f"  업종 {len(rows)}개 분석: {[r['업종'] for r in rows]}", file=sys.stderr)
+    return rows, member_of
+
+
 def tier_simple(r: dict) -> str:
     risky = isinstance(r.get("공시_리스크"), str) and any(
         k in r["공시_리스크"] for k in ("희석/오버행", "거래소 경고/상폐위험"))
@@ -441,6 +642,8 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     excluded: list[dict] = []                       # 전략 A 상세 제외 사유
     rej_b: dict[str, int] = {}
     rej_c: dict[str, int] = {}
+    rej_d: dict[str, int] = {}
+    rej_e: dict[str, int] = {}
 
     # 1) 기준일 전종목 스냅샷
     frames = []
@@ -465,6 +668,11 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     pre_c = universe[(universe["거래대금"] >= cfg.d_min_value)
                      & (universe["등락률"] > cfg.d_chg_lower) & (universe["등락률"] < cfg.d_chg_upper)]
 
+    pre_d = universe[(universe["거래대금"] >= cfg.r_min_value)
+                     & (universe["등락률"] > cfg.r_chg_lower) & (universe["등락률"] < cfg.r_chg_upper)]
+    pre_e = universe[(universe["거래대금"] >= cfg.p_min_value)
+                     & (universe["등락률"] > cfg.chg_lower) & (universe["등락률"] < cfg.chg_upper)]
+
     # 2) 거래일 목록 + 전략 B 1차 필터 (일별 외국인·기관 순매수)
     start = (base - timedelta(days=420)).strftime("%Y%m%d")
     ref = md.history(start, d, "005930")
@@ -481,10 +689,18 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     pre_b = universe[(universe["거래대금"] >= cfg.q_min_value)
                      & (streak.reindex(universe.index).fillna(0) >= cfg.q_min_streak)
                      & (flow_ratio >= cfg.q_min_flow_ratio)]
-    print(f"[1] 전종목 {len(snap)} → A {len(pre_a)} / B {len(pre_b)} / C {len(pre_c)}", file=sys.stderr)
+    print(f"[1] 전종목 {len(snap)} → A {len(pre_a)} / B {len(pre_b)} / C {len(pre_c)} / D {len(pre_d)} / E {len(pre_e)}",
+          file=sys.stderr)
+
+    # 업종 추세 (실패해도 종목 스크리닝은 계속)
+    try:
+        sectors, member_of = analyze_sectors(md, d, start, cfg)
+    except Exception as e:  # noqa: BLE001
+        print(f"  업종 분석 전체 실패: {e!r}", file=sys.stderr)
+        sectors, member_of = [], {}
 
     # 3) 이력 조회 (합집합 1회)
-    targets = pre_a.index.union(pre_b.index).union(pre_c.index)
+    targets = pre_a.index.union(pre_b.index).union(pre_c.index).union(pre_d.index).union(pre_e.index)
     rows: dict[str, dict] = {}
     for t in targets:
         s = universe.loc[t]
@@ -494,19 +710,19 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                 why = "기준일 시세 없음(거래정지 등)" if h.empty or h.index[-1].date() != base \
                     else f"이력 {len(h)}일 < {cfg.min_history}(신규상장)"
                 excluded.append({"종목코드": t, "종목명": s["종목명"], "사유": why})
-            for k, pre, rej in (("B", pre_b, rej_b), ("C", pre_c, rej_c)):
+            for k, pre, rej in (("B", pre_b, rej_b), ("C", pre_c, rej_c), ("D", pre_d, rej_d), ("E", pre_e, rej_e)):
                 if t in pre.index:
                     rej["이력 부족"] = rej.get("이력 부족", 0) + 1
             continue
         try:
             h = sanitize(h)
             m = compute_metrics(h, cfg)
-            ex = extra_metrics(h)
+            ex = {**extra_metrics(h), **trend_metrics(h)}
         except Exception as e:  # noqa: BLE001  종목 하나의 데이터 이상이 전체를 멈추지 않게
             print(f"  계산 오류 {t} {s['종목명']}: {e!r}", file=sys.stderr)
             if t in pre_a.index:
                 excluded.append({"종목코드": t, "종목명": s["종목명"], "사유": "데이터 이상(계산 오류)"})
-            for pre, rej in ((pre_b, rej_b), (pre_c, rej_c)):
+            for pre, rej in ((pre_b, rej_b), (pre_c, rej_c), (pre_d, rej_d), (pre_e, rej_e)):
                 if t in pre.index:
                     rej["데이터 이상"] = rej.get("데이터 이상", 0) + 1
             continue
@@ -517,6 +733,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                **m, **ex}
         if abs(m["당일거래량"] - s["거래량"]) / max(s["거래량"], 1) > 0.01:
             row["데이터경고"] = f"거래량 소스 불일치 KRX={int(s['거래량'])} 네이버={m['당일거래량']}"
+        row["업종"] = member_of.get(t)
         if t in comb.index:
             row["합산순매수_연속일"] = int(streak.get(t, 0))
             row["합산순매수_10일"] = int(sum10.get(t, 0))
@@ -525,7 +742,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
             row["기관합계_10일"] = int(flows["기관합계"].loc[t].sum()) if t in flows["기관합계"].index else None
         rows[t] = row
 
-    passed_a, passed_b, passed_c = [], [], []
+    passed_a, passed_b, passed_c, passed_d, passed_e = [], [], [], [], []
     for t, r in rows.items():
         if t in pre_a.index:
             reason = exclusion_reason(r, cfg)
@@ -545,10 +762,18 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                 rej_c[why] = rej_c.get(why, 0) + 1
             else:
                 passed_c.append(t)
-    print(f"[2] 통과 A {len(passed_a)} / B {len(passed_b)} / C {len(passed_c)}", file=sys.stderr)
+        for pre, fn, rej, out in ((pre_d, reversal_reject, rej_d, passed_d), (pre_e, pullback_reject, rej_e, passed_e)):
+            if t in pre.index:
+                why = fn(r, cfg)
+                if why:
+                    rej[why] = rej.get(why, 0) + 1
+                else:
+                    out.append(t)
+    print(f"[2] 통과 A {len(passed_a)} / B {len(passed_b)} / C {len(passed_c)} / D {len(passed_d)} / E {len(passed_e)}",
+          file=sys.stderr)
 
     # 4) 수급·공시 (후보 합집합)
-    cand = set(passed_a) | set(passed_b) | set(passed_c)
+    cand = set(passed_a) | set(passed_b) | set(passed_c) | set(passed_d) | set(passed_e)
     if cand:
         d5_start = tdays[-5]
         flow: dict[str, dict] = {c: {} for c in cand}
@@ -594,9 +819,17 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     res_a = build(passed_a, lambda r: score(r, r), suggest_tier)
     res_b = build(passed_b, score_quiet, tier_simple)
     res_c = build(passed_c, score_dryup, tier_simple)
+    res_d = build(passed_d, score_reversal, tier_simple)
+    res_e = build(passed_e, score_pullback, tier_simple)
+
+    # 업종별 후보 수
+    for sec in sectors:
+        for key, res in (("surge", res_a), ("quiet", res_b), ("dryup", res_c), ("reversal", res_d), ("pullback", res_e)):
+            sec[f"후보_{key}"] = sum(1 for r in res if r.get("업종") == sec["업종"])
 
     _write(out_dir, d, cfg, res_a, excluded, calendar_flags(base),
-           {"quiet": (res_b, rej_b), "dryup": (res_c, rej_c)})
+           {"quiet": (res_b, rej_b), "dryup": (res_c, rej_c), "reversal": (res_d, rej_d), "pullback": (res_e, rej_e)},
+           sectors)
     print(f"[완료] {out_dir}", file=sys.stderr)
 
 
@@ -607,12 +840,18 @@ STRATEGIES = {
               "파일": "candidates_quiet.csv"},
     "dryup": {"이름": "거래량 고갈 후 첫 증가", "설명": "거래량이 말라 있고 변동성이 수축한 상태에서 처음으로 거래량이 늘어난 종목",
               "파일": "candidates_dryup.csv"},
+    "reversal": {"이름": "추세 전환", "설명": "하락 추세였다가 저점을 높이며 MA20이 위로 돌아선, 아직 장기선 근처의 초기 전환 종목",
+                 "파일": "candidates_reversal.csv"},
+    "pullback": {"이름": "눌림목", "설명": "상승 추세(정배열·60일 +15%↑)에서 20일 고점 대비 5~15% 조정받아 MA20~MA60에서 거래량이 줄어든 종목",
+                 "파일": "candidates_pullback.csv"},
 }
 
 
-def _write(out_dir: Path, d: str, cfg: Config, passed, excluded, cal_flags, others: dict | None = None) -> None:
+def _write(out_dir: Path, d: str, cfg: Config, passed, excluded, cal_flags, others: dict | None = None,
+           sectors: list | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
-    others = others or {"quiet": ([], {}), "dryup": ([], {})}
+    others = {k: ([], {}) for k in STRATEGIES if k != "surge"} | (others or {})
+    pd.DataFrame(sectors or []).to_csv(out_dir / "sectors.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(passed).to_csv(out_dir / "candidates.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(excluded).to_csv(out_dir / "excluded.csv", index=False, encoding="utf-8-sig")
     for key, (res, _) in others.items():
@@ -636,12 +875,17 @@ def _write(out_dir: Path, d: str, cfg: Config, passed, excluded, cal_flags, othe
             "합산순매수_10일_시총비": "최근 10거래일 외국인+기관 순매수 합 / 시가총액",
             "거래량_20대120": "직전 20일 평균 거래량 / 직전 120일 평균 거래량 (당일 제외)",
             "BB폭_분위": "전일 볼린저밴드(20,2σ) 폭이 직전 120일 중 하위 몇 % 인지 (0=최저)",
+            "MA60_기울기60": "MA60 / 60거래일 전 MA60 - 1",
+            "20일고점대비": "종가 / 최근 20일 고가 최고치 - 1",
+            "거래량_5대20": "최근 5일 평균 거래량 / 그 이전 20일 평균 거래량",
+            "업종_상태": "상승 추세(MA20>MA60>MA120, MA60 상승) / 상승 추세 눌림(20일 고점 -3%↓, MA60 위) / 하락→전환 시도(MA60 하락 또는 52주 고가 85%↓에서 MA20 위·MA20 상승·저점 상승) / 하락 추세(역배열) / 횡보·혼조",
         },
         "전략": {k: {**v, "후보": len(passed) if k == "surge" else len(others[k][0]),
                      "제외요약": None if k == "surge" else dict(sorted(others[k][1].items(), key=lambda x: -x[1]))}
                for k, v in STRATEGIES.items()},
         "설정": asdict(cfg),
         "시장_캘린더_경고": cal_flags,
+        "업종_수": len(sectors or []),
         "건수": {"후보": len(passed), "제외(이력 단계)": len(excluded)},
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2, default=str), encoding="utf-8")

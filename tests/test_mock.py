@@ -38,17 +38,26 @@ def make(kind):
         c[-30:] = 9000 * (1 + rng.normal(0, 0.0015, 30))
         v[-140:-20] = 1_000_000; v[-20:] = 400_000; v[-1] = 800_000; c[-1] = c[-2] * 1.015
         o = c.copy(); o[-1] = c[-2]
+    if kind == "rev":                  # D: 280일 하락 후 바닥 다지고 MA20 상승 전환 (MA120 아래)
+        c[:] = np.concatenate([np.linspace(20000, 9000, 230), np.linspace(9000, 8600, 30), np.linspace(8700, 9400, 20)])
+        c *= (1 + rng.normal(0, 0.002, n))
+        v[-5:] = 1_400_000
+    if kind == "pull":                 # E: 강한 상승 후 20일 고점 대비 -9% 조정, MA20 근처, 거래량 감소
+        c[:] = np.concatenate([np.full(185, 8000.0), np.linspace(8000, 14000, 80), np.linspace(14000, 13000, 15)])
+        c *= (1 + rng.normal(0, 0.002, n))
+        v[-25:-5] = 1_300_000; v[-5:] = 700_000
     df = pd.DataFrame({"시가": o if o is not None else c, "고가": c * 1.004, "저가": c * 0.996, "종가": c,
                        "거래량": v}, index=days)
     return df
 
 
 H = {"000010": make("good"), "000020": make("ran"), "000030": make("low_vol"), "000040": make("newhigh"),
-     "000060": make("quiet"), "000070": make("dry"), "005930": make("ref")}
+     "000060": make("quiet"), "000070": make("dry"), "005930": make("ref"),
+     "000080": make("rev"), "000090": make("pull")}
 NAMES = {"000010": "좋은전자", "000020": "오른바이오", "000030": "조용화학", "000040": "신고가",
          "000050": "테스트스팩", "000055": "좋은전자우", "000060": "매집중공업", "000070": "고갈제약",
-         "005930": "삼성전자"}
-MKT = {"KOSPI": ["000010", "000020", "000030", "000040", "000060", "005930"],
+         "005930": "삼성전자", "000080": "전환화학", "000090": "눌림전자"}
+MKT = {"KOSPI": ["000010", "000020", "000030", "000040", "000060", "005930", "000080", "000090"],
        "KOSDAQ": ["000050", "000055", "000070"]}
 
 
@@ -76,6 +85,20 @@ class Mock:
                else -5 for t in idx]
         return pd.DataFrame({"순매수거래대금": val}, index=idx)
 
+    IDX = {"1001": ("코스피", "ref"), "2001": ("코스닥", "ref"), "1005": ("음식료품", "rev"), "1013": ("전기전자", "pull"),
+           "1028": ("코스피 200", "ref"), "2012": ("제약", "dry")}
+
+    def index_list(self, d, m):
+        return [k for k in self.IDX if k.startswith("1" if m == "KOSPI" else "2")]
+
+    def index_name(self, t): return self.IDX[t][0]
+
+    def index_ohlcv(self, a, b, t):
+        h = make(self.IDX[t][1]).copy(); h["거래대금"] = h["종가"] * h["거래량"]; return h
+
+    def index_members(self, t, d):
+        return {"1005": ["000080", "000060"], "1013": ["000090", "000010", "005930"], "2012": ["000070"]}.get(t, [])
+
     def nearest_business_day(self, d): return D
 
 
@@ -89,6 +112,7 @@ def rd(f):
 
 
 a, b, c, e = rd("candidates.csv"), rd("candidates_quiet.csv"), rd("candidates_dryup.csv"), rd("excluded.csv")
+dd, pb, sec = rd("candidates_reversal.csv"), rd("candidates_pullback.csv"), rd("sectors.csv")
 meta = json.loads((out / "meta.json").read_text())
 print("A", list(a.get("종목명", [])), "B", list(b.get("종목명", [])), "C", list(c.get("종목명", [])))
 print(e.to_string())
@@ -97,6 +121,13 @@ if not b.empty:
     print(b[["종목명", "합산순매수_연속일", "합산순매수_10일_시총비", "20일_박스폭", "총점"]].to_string())
 if not c.empty:
     print(c[["종목명", "거래량배수", "거래량_20대120", "BB폭_분위", "직전10일_1.5배일수", "총점"]].to_string())
+print("D", list(dd.get("종목명", [])), "E", list(pb.get("종목명", [])))
+print(sec[["업종", "상태", "수익률_20일", "시장대비_20일", "후보_reversal", "후보_pullback"]].to_string())
+print(json.dumps({k: v["제외요약"] for k, v in meta["전략"].items() if k in ("reversal", "pullback")}, ensure_ascii=False))
+assert "000080" in set(dd["종목코드"]), "D"
+assert "000090" in set(pb["종목코드"]), "E"
+assert set(sec["업종"]) == {"음식료품", "전기전자", "제약"}, "sector filter"
+assert dd.set_index("종목코드").at["000080", "업종"] == "음식료품"
 assert set(a["종목코드"]) == {"000010", "005930"}, "A"  # 005930 은 기준용으로 good 과 동일 패턴
 assert "000060" in set(b["종목코드"]), "B"
 assert "000070" in set(c["종목코드"]), "C"

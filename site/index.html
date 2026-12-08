@@ -51,6 +51,13 @@
   .tab[aria-selected="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 700; }
   .tab .n { margin-left: 4px; opacity: .7; font-variant-numeric: tabular-nums; }
   .desc { color: var(--sub); font-size: 13px; margin: 10px 2px 0; }
+  .sec { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: baseline; }
+  .sec .nm { font-weight: 700; font-size: 16px; }
+  .sec .st { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; justify-self: start; }
+  .st.s0 { color: var(--t1); background: var(--t1-bg); } .st.s1 { color: var(--t2); background: var(--t2-bg); }
+  .st.s2 { color: var(--ink); background: var(--bar); } .st.s3 { color: var(--sub); background: var(--bar); }
+  .st.s4 { color: var(--t3); background: var(--t3-bg); }
+  .sec .meta { color: var(--sub); font-size: 12px; grid-column: 1 / -1; }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 10px 0;
   }
@@ -170,6 +177,11 @@ const STRATS = [
     bars: [["연속성", "점수_연속성", 30], ["규모", "점수_규모", 25], ["동반매수", "점수_동반", 15], ["횡보", "점수_횡보", 20], ["기술", "점수_기술", 10]] },
   { key: "dryup", name: "고갈 후 첫 증가", desc: "거래량이 말라 있고 변동성이 수축한 상태에서 처음으로 거래량이 늘어난 종목",
     bars: [["거래량 고갈", "점수_고갈", 25], ["변동성 수축", "점수_수축", 25], ["캔들", "점수_캔들", 20], ["수급", "점수_수급", 15], ["기술", "점수_기술", 15]] },
+  { key: "reversal", name: "추세 전환", desc: "하락 추세였다가 저점을 높이며 MA20이 위로 돌아선, 아직 장기선(MA120) 근처의 초기 전환 종목",
+    bars: [["하락폭", "점수_하락폭", 20], ["바닥 확인", "점수_바닥", 20], ["전환 강도", "점수_전환", 20], ["수급", "점수_수급", 20], ["거래량", "점수_거래량", 20]] },
+  { key: "pullback", name: "눌림목", desc: "상승 추세(정배열, 60일 +15% 이상)에서 20일 고점 대비 5~15% 조정받아 MA20~MA60 구간에서 거래량이 줄어든 종목",
+    bars: [["추세", "점수_추세", 20], ["조정폭", "점수_조정폭", 20], ["지지 근접", "점수_지지", 20], ["거래량 감소", "점수_거래량", 20], ["수급", "점수_수급", 20]] },
+  { key: "sectors", name: "업종 추세", desc: "업종 지수의 추세 상태. 하락→전환 시도와 상승 추세 눌림 업종을 먼저 보여줍니다.", sector: true },
 ];
 let CUR = { date: null, strat: "surge" };
 
@@ -182,6 +194,24 @@ function specific(g, key, c) {
     kv(g, "20일 박스폭", `${(c["20일_박스폭"] * 100).toFixed(1)}%`);
     kv(g, "10일 수익률", pct(c["수익률_10일"]));
     kv(g, "거래량 배수", `${Number(c["거래량배수"]).toFixed(2)}배`);
+    kv(g, "거래대금", `${Math.round(c["거래대금"] / 1e8).toLocaleString("ko-KR")}억`);
+  } else if (key === "reversal") {
+    kv(g, "52주 고가 대비", `${(c["52주고가대비"] * 100).toFixed(0)}%`);
+    kv(g, "120일 저점 대비", pct(c["120일저점대비"]));
+    kv(g, "MA20 기울기 (5일)", pct(c["MA20_기울기5"]));
+    kv(g, "MA60 / MA120 대비", `${pct(c["MA60대비"])} / ${pct(c["MA120대비"])}`);
+    kv(g, "MA60 기울기 (60일)", pct(c["MA60_기울기60"]));
+    kv(g, "거래량 (5일/이전20일)", c["거래량_5대20"] == null ? "-" : `${Number(c["거래량_5대20"]).toFixed(2)}배`);
+    kv(g, "외국인 / 기관 5일", `${eok(c["외국인_5일"])} / ${eok(c["기관합계_5일"])}`);
+    kv(g, "20일 수익률", pct(c["수익률_20일"]));
+  } else if (key === "pullback") {
+    kv(g, "60일 수익률", pct(c["수익률_60일"]));
+    kv(g, "20일 고점 대비", pct(c["20일고점대비"]));
+    kv(g, "MA20 대비", pct(c["MA20대비"]));
+    kv(g, "MA60 대비", pct(c["MA60대비"]));
+    kv(g, "거래량 (5일/이전20일)", c["거래량_5대20"] == null ? "-" : `${Number(c["거래량_5대20"]).toFixed(2)}배`);
+    kv(g, "MA60 기울기 (20일)", pct(c["MA60_기울기20"]));
+    kv(g, "외국인 / 기관 5일", `${eok(c["외국인_5일"])} / ${eok(c["기관합계_5일"])}`);
     kv(g, "거래대금", `${Math.round(c["거래대금"] / 1e8).toLocaleString("ko-KR")}억`);
   } else if (key === "dryup") {
     kv(g, "거래량 배수", `${Number(c["거래량배수"]).toFixed(2)}배`);
@@ -213,7 +243,7 @@ function card(c, strat) {
   const left = el("div");
   left.append(el("span", `tier ${tierClass(c["제안등급"])}`, c["제안등급"] || ""));
   const nm = el("span", "name", c["종목명"]);
-  nm.append(el("span", "code", `${c["종목코드"]} · ${c["시장"]}`));
+  nm.append(el("span", "code", `${c["종목코드"]} · ${c["시장"]}${c["업종"] ? " · " + c["업종"] : ""}`));
   left.append(nm);
   const pr = el("div", "price");
   pr.append(document.createTextNode(`${num(c["종가"])}원 `));
@@ -272,10 +302,34 @@ function stat(box, label, v) {
 }
 
 function dayStrat(day, key) {
-  if (day.strategies) return day.strategies[key];
+  if (key === "sectors") return { available: Array.isArray(day.sectors), candidates: day.sectors || [], excluded_summary: {} };
+  if (day.strategies) return day.strategies[key] || { available: false, candidates: [], excluded_summary: {} };
   // 구버전 data.json 호환
   return key === "surge" ? { available: true, candidates: day.candidates || [], excluded_summary: day.excluded_summary || {} }
     : { available: false, candidates: [], excluded_summary: {} };
+}
+
+const SEC_ORDER = { "하락→전환 시도": 0, "상승 추세 눌림": 1, "상승 추세": 2, "횡보·혼조": 3, "하락 추세": 4 };
+
+function sectorCard(r) {
+  const k = el("div", "card sec");
+  const head = el("div");
+  head.append(el("span", "nm", r["업종"]));
+  head.append(el("span", "code", `${r["시장"]} · ${r["구성종목수"] ?? "-"}종목`));
+  k.append(head);
+  k.append(el("span", `st s${SEC_ORDER[r["상태"]] ?? 3}`, r["상태"]));
+  const g = el("dl", "grid");
+  g.style.gridColumn = "1 / -1";
+  kv(g, "당일 / 5일 / 20일", `${pct(r["등락률_당일"])} / ${pct(r["수익률_5일"])} / ${pct(r["수익률_20일"])}`, sign(r["수익률_20일"]));
+  kv(g, "시장 대비 20일", pct(r["시장대비_20일"]), sign(r["시장대비_20일"]));
+  kv(g, "MA20 기울기 (5일)", pct(r["MA20_기울기5"]));
+  kv(g, "MA60 / MA120 대비", `${pct(r["MA60대비"])} / ${pct(r["MA120대비"])}`);
+  kv(g, "52주 고가 대비", r["52주고가대비"] == null ? "-" : `${(r["52주고가대비"] * 100).toFixed(0)}%`);
+  kv(g, "20일 고점 대비", pct(r["20일고점대비"]));
+  k.append(g);
+  const picks = STRATS.filter((x) => !x.sector && r[`후보_${x.key}`] > 0).map((x) => `${x.name} ${r[`후보_${x.key}`]}`);
+  if (picks.length) k.append(el("div", "meta", `이 업종 후보: ${picks.join(" · ")}`));
+  return k;
 }
 
 function renderTabs(day) {
@@ -285,9 +339,11 @@ function renderTabs(day) {
     const b = el("button", "tab", st.name);
     b.type = "button"; b.setAttribute("role", "tab");
     b.setAttribute("aria-selected", String(st.key === CUR.strat));
-    b.append(el("span", "n", ds.available ? String(ds.candidates.length) : "-"));
+    const n = st.sector ? ds.candidates.filter((r) => SEC_ORDER[r["상태"]] <= 1).length : ds.candidates.length;
+    b.append(el("span", "n", ds.available ? String(n) : "-"));
     b.addEventListener("click", () => { CUR.strat = st.key; sync(); render(); });
     t.append(b);
+    if (st.key === CUR.strat) requestAnimationFrame(() => b.scrollIntoView({ inline: "center", block: "nearest" }));
   }
 }
 
@@ -309,10 +365,27 @@ function render() {
   $("desc").textContent = st.desc;
 
   const s = $("stats"); s.replaceChildren();
+  if (st.sector) {
+    const cnt = (name) => ds.candidates.filter((r) => r["상태"] === name).length;
+    stat(s, "전환 시도", ds.available ? String(cnt("하락→전환 시도")) : "-");
+    stat(s, "상승 추세 눌림", ds.available ? String(cnt("상승 추세 눌림")) : "-");
+    stat(s, "분석 업종", ds.available ? String(ds.candidates.length) : "-");
+    const l = $("list"); l.replaceChildren();
+    if (!ds.available || !ds.candidates.length) {
+      const e = el("div", "card empty");
+      e.append(el("b", null, ds.available ? "업종 데이터 없음" : "이 날짜에는 아직 없던 분석입니다"));
+      l.append(e);
+    } else {
+      for (const r of ds.candidates) l.append(sectorCard(r));
+    }
+    $("excl").replaceChildren(el("span", "chip", "해당 없음"));
+    footer(m);
+    return;
+  }
   const tiers = ds.candidates.reduce((a, c) => (a[tierClass(c["제안등급"])]++, a), { t1: 0, t2: 0, t3: 0 });
   stat(s, "후보 종목", ds.available ? String(ds.candidates.length) : "-");
   stat(s, "최우선 관찰", ds.available ? String(tiers.t1) : "-");
-  const total = STRATS.reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
+  const total = STRATS.filter((x) => !x.sector).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
   stat(s, "전체 전략 합계", String(total));
 
   const l = $("list"); l.replaceChildren();
@@ -335,6 +408,10 @@ function render() {
   if (!ents.length) x.append(el("span", "chip", ds.available ? "없음" : "-"));
   for (const [k, v] of ents) x.append(el("span", "chip", `${k} ${v}건`));
 
+  footer(m);
+}
+
+function footer(m) {
   const f = $("foot"); f.replaceChildren();
   f.append(el("div", null, `기준일 ${fmtD(CUR.date)} · 생성 ${(m["생성시각"] || "-").replace("T", " ")}`));
   f.append(el("div", null, `출처: ${Object.values(m["출처"] || {}).join(" / ")}`));
@@ -348,7 +425,7 @@ fetch("data.json", { cache: "no-store" })
     $("gen").textContent = `업데이트 ${d.generated} · ${d.days.length}거래일 보관`;
     const sel = $("date");
     for (const day of d.days) {
-      const n = STRATS.reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
+      const n = STRATS.filter((x) => !x.sector).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
       const o = el("option", null, `${fmtD(day.date)} · ${n}종목`);
       o.value = day.date; sel.append(o);
     }

@@ -39,7 +39,8 @@ def read_csv(p: Path) -> pd.DataFrame:
     return pd.read_csv(p, dtype={"종목코드": str})
 
 
-STRATS = [("surge", "candidates.csv"), ("quiet", "candidates_quiet.csv"), ("dryup", "candidates_dryup.csv")]
+STRATS = [("surge", "candidates.csv"), ("quiet", "candidates_quiet.csv"), ("dryup", "candidates_dryup.csv"),
+          ("reversal", "candidates_reversal.csv"), ("pullback", "candidates_pullback.csv")]
 
 
 def records(df: pd.DataFrame) -> list[dict]:
@@ -66,7 +67,9 @@ def main():
                 "excluded_summary": dict(sorted(surge_ex.items(), key=lambda x: -x[1])) if key == "surge"
                 else (strat_meta.get(key, {}).get("제외요약") or {}),
             }
-        days.append({"date": d.name, "meta": meta, "strategies": strategies})
+        sp = d / "sectors.csv"
+        days.append({"date": d.name, "meta": meta, "strategies": strategies,
+                     "sectors": records(read_csv(sp)) if sp.exists() else None})
     SITE.mkdir(exist_ok=True)
     kst = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
     (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days}, ensure_ascii=False), encoding="utf-8")
