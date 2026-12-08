@@ -1,0 +1,91 @@
+name: backtest
+
+on:
+  workflow_dispatch:
+    inputs:
+      end:
+        description: "마지막 신호일 YYYYMMDD (비우면 최근 영업일)"
+        required: false
+      days:
+        description: "평가 거래일 수"
+        required: false
+        default: "250"
+  schedule:
+    - cron: "0 1 1 * *"      # 매월 1일 10:00 KST 재검증
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: volume-screener     # 일일 스크리너와 results 커밋이 겹치지 않게
+  cancel-in-progress: false
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Run backtest
+        shell: bash
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          TZ: Asia/Seoul
+        run: |
+          set -o pipefail
+          ARGS="--days ${{ inputs.days || '250' }}"
+          [ -n "${{ inputs.end }}" ] && ARGS="$ARGS --end ${{ inputs.end }}"
+          python backtest.py $ARGS 2>&1 | sed '/로그인 ID/d'
+
+      - name: Commit results
+        run: |
+          git config user.name "screener-bot"
+          git config user.email "screener-bot@users.noreply.github.com"
+          git pull --rebase -q || true
+          git add results/backtest
+          git diff --cached --quiet || git commit -m "backtest: $(date +%Y%m%d)"
+          git push
+
+  build-site:
+    needs: backtest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - run: python build_site.py
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    needs: build-site
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

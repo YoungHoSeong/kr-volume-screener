@@ -1,0 +1,406 @@
+"""
+5개 전략 백테스트 — 과거 각 거래일에 screener 와 동일한 조건을 적용해 신호를 만들고 이후 성과를 측정
+
+    python backtest.py --end 20261208 --days 250
+
+데이터
+  - 일별 전종목 시세: KRX (pykrx get_market_ohlcv_by_ticker) → 상장폐지 종목 포함 (생존 편향 완화)
+  - 수정주가: KRX 등락률을 연쇄해 액면분할·병합을 보정
+  - 일별 외국인·기관 순매수: KRX
+진입/청산
+  - 신호일 다음 거래일 시가 진입
+  - 5/10/20 거래일 보유 후 종가 청산
+  - 손절 규칙: 보유 20일 중 신호일 기준 '최근 20일 저점' 이탈 시 청산 (시가가 이미 아래면 시가 청산)
+비교 기준
+  - 같은 날 시장 지수 (KOSPI / KOSDAQ) 같은 구간 수익률
+  - 같은 날 거래대금 30억 이상 보통주 전체의 같은 구간 평균 (무작위 선택 기준선)
+한계
+  - DART 공시 필터 미반영, 체결 슬리피지·수수료·세금 미반영, 과거 관리종목 지정 여부 미반영
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+import screener as S
+
+HOLDS = (5, 10, 20)
+DEDUP_DAYS = 10            # 같은 종목·같은 전략 신호는 10거래일 내 첫 신호만 집계
+BASELINE_MIN_VALUE = 3_000_000_000
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+# ─────────────────────────────────────────────────────────────
+# 데이터 수집
+# ─────────────────────────────────────────────────────────────
+def collect(md: S.MarketData, tdays: list[str], flow_days: list[str]):
+    snaps = []
+    t0 = time.time()
+    for i, d in enumerate(tdays):
+        for mkt in ("KOSPI", "KOSDAQ"):
+            try:
+                df = md.snapshot(d, mkt).copy()
+            except Exception as e:  # noqa: BLE001
+                log(f"  스냅샷 실패 {d} {mkt}: {e!r}")
+                continue
+            if df.empty:
+                continue
+            if "시가총액" not in df.columns:
+                try:
+                    df = df.join(md.market_cap(d, mkt)[["시가총액"]], how="left")
+                except Exception as e:  # noqa: BLE001
+                    log(f"  시총 실패 {d} {mkt}: {e!r}")
+                    df["시가총액"] = np.nan
+            df["시장"] = mkt
+            df["날짜"] = d
+            snaps.append(df.reset_index().rename(columns={df.index.name or "index": "종목코드", "티커": "종목코드"}))
+        if i % 25 == 0:
+            log(f"  시세 {i + 1}/{len(tdays)} ({time.time() - t0:.0f}s)")
+    panel = pd.concat(snaps, ignore_index=True)
+    if "종목코드" not in panel.columns:
+        panel = panel.rename(columns={panel.columns[0]: "종목코드"})
+
+    flows = {}
+    for inv in ("외국인", "기관합계"):
+        cols = {}
+        for i, d in enumerate(flow_days):
+            parts = []
+            for mkt in ("KOSPI", "KOSDAQ"):
+                try:
+                    parts.append(md.net_purchase(d, d, mkt, inv)["순매수거래대금"])
+                except Exception as e:  # noqa: BLE001
+                    log(f"  수급 실패 {d} {mkt} {inv}: {e!r}")
+            cols[d] = pd.concat(parts) if parts else pd.Series(dtype="float64")
+            if i % 50 == 0:
+                log(f"  수급 {inv} {i + 1}/{len(flow_days)} ({time.time() - t0:.0f}s)")
+        flows[inv] = pd.DataFrame(cols)   # 종목 x 날짜
+    return panel, flows
+
+
+def adjusted_histories(panel: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """KRX 등락률 연쇄로 수정주가 (마지막 날 = 실제 가격) 를 만든다"""
+    out = {}
+    panel = panel.sort_values(["종목코드", "날짜"])
+    for t, g in panel.groupby("종목코드", sort=False):
+        g = g[g["종가"] > 0]
+        if len(g) < 2:
+            continue
+        r = g["등락률"].astype(float).fillna(0).values / 100.0
+        adj = np.cumprod(np.concatenate([[1.0], 1 + r[1:]])) * float(g["종가"].iloc[0])
+        f = adj / g["종가"].astype(float).values
+        f = f / f[-1]
+        h = pd.DataFrame({
+            "시가": g["시가"].astype(float).values * f,
+            "고가": g["고가"].astype(float).values * f,
+            "저가": g["저가"].astype(float).values * f,
+            "종가": g["종가"].astype(float).values * f,
+            "거래량": g["거래량"].astype(float).values / f,
+        }, index=pd.to_datetime(g["날짜"].values, format="%Y%m%d"))
+        out[t] = S.sanitize(h)
+    return out
+
+
+# ─────────────────────────────────────────────────────────────
+# 신호 재현 (screener.run 과 같은 조건)
+# ─────────────────────────────────────────────────────────────
+def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: list[str], cfg: S.Config,
+                    names: dict) -> list[dict]:
+    ts = pd.Timestamp(d)
+    fi = fdays.index(d) if d in fdays else None
+    if fi is None or fi < 9:
+        return []
+    last10, last5 = fdays[fi - 9:fi + 1], fdays[fi - 4:fi + 1]
+    fo, fk = flows["외국인"], flows["기관합계"]
+    comb = fo.reindex(columns=last10).add(fk.reindex(columns=last10), fill_value=0)
+
+    uni = day[(day["거래량"] > 0) & (day["시가"] > 0)]
+    uni = uni[[S.is_common_stock(t, names.get(t, ""), cfg) for t in uni.index]]
+    v, c = uni["거래대금"], uni["등락률"]
+    pre = {
+        "surge": uni[(v >= cfg.min_trading_value) & (c > cfg.chg_lower) & (c < cfg.chg_upper)].index,
+        "dryup": uni[(v >= cfg.d_min_value) & (c > cfg.d_chg_lower) & (c < cfg.d_chg_upper)].index,
+        "reversal": uni[(v >= cfg.r_min_value) & (c > cfg.r_chg_lower) & (c < cfg.r_chg_upper)].index,
+        "pullback": uni[(v >= cfg.p_min_value) & (c > cfg.chg_lower) & (c < cfg.chg_upper)].index,
+    }
+    streak = comb.apply(S.streak_from_end, axis=1)
+    sum10 = comb.sum(axis=1)
+    ratio = (sum10.reindex(uni.index) / uni["시가총액"].astype(float)).fillna(0)
+    pre["quiet"] = uni[(v >= cfg.q_min_value) & (streak.reindex(uni.index).fillna(0) >= cfg.q_min_streak)
+                       & (ratio >= cfg.q_min_flow_ratio)].index
+
+    targets = set().union(*[set(x) for x in pre.values()])
+    out = []
+    for t in targets:
+        h = hist.get(t)
+        if h is None:
+            continue
+        pos = h.index.searchsorted(ts, side="right")
+        if pos == 0 or h.index[pos - 1] != ts or pos < cfg.min_history:
+            continue
+        hh = h.iloc[:pos]
+        s = uni.loc[t]
+        try:
+            m = S.compute_metrics(hh, cfg)
+            ex = {**S.extra_metrics(hh), **S.trend_metrics(hh)}
+        except Exception:  # noqa: BLE001
+            continue
+        row = {"종목코드": t, "종목명": names.get(t, ""), "시장": s["시장"], "종가": float(hh["종가"].iloc[-1]),
+               "등락률": float(s["등락률"]), "거래대금": float(s["거래대금"]),
+               "회전율": float(s["거래대금"]) / float(s["시가총액"]) if s.get("시가총액") else None, **m, **ex}
+        for inv, df in (("외국인", fo), ("기관합계", fk)):
+            row[f"{inv}_당일"] = float(df.at[t, d]) if t in df.index and d in df.columns else None
+            row[f"{inv}_5일"] = float(df.loc[t, last5].sum()) if t in df.index else None
+        if t in comb.index:
+            row["합산순매수_연속일"] = int(streak.get(t, 0))
+            row["합산순매수_10일"] = float(sum10.get(t, 0))
+            row["합산순매수_10일_시총비"] = float(ratio.get(t, 0))
+            row["외국인_10일"] = float(fo.loc[t, last10].sum()) if t in fo.index else None
+            row["기관합계_10일"] = float(fk.loc[t, last10].sum()) if t in fk.index else None
+
+        checks = {
+            "surge": (lambda r: S.exclusion_reason(r, cfg), lambda r: S.score(r, r)),
+            "quiet": (lambda r: S.quiet_reject(r, cfg), S.score_quiet),
+            "dryup": (lambda r: S.dryup_reject(r, cfg), S.score_dryup),
+            "reversal": (lambda r: S.reversal_reject(r, cfg), S.score_reversal),
+            "pullback": (lambda r: S.pullback_reject(r, cfg), S.score_pullback),
+        }
+        for key, (rej, sc) in checks.items():
+            if t not in pre[key]:
+                continue
+            try:
+                if rej(row):
+                    continue
+                total = sc(row)["총점"]
+            except Exception:  # noqa: BLE001
+                continue
+            out.append({"날짜": d, "전략": key, "종목코드": t, "종목명": row["종목명"], "시장": row["시장"],
+                        "총점": total, "손절가": float(row["최근20일저점"]), "신호종가": row["종가"]})
+    return out
+
+
+# ─────────────────────────────────────────────────────────────
+# 성과 측정
+# ─────────────────────────────────────────────────────────────
+def forward(sig: pd.DataFrame, hist: dict, idx: dict, baseline: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for _, s in sig.iterrows():
+        h = hist[s["종목코드"]]
+        ts = pd.Timestamp(s["날짜"])
+        p = h.index.searchsorted(ts, side="right")       # 다음 거래일 위치
+        if p >= len(h):
+            continue
+        entry = float(h["시가"].iloc[p])
+        if entry <= 0:
+            continue
+        r = dict(s)
+        r["진입일"] = h.index[p].strftime("%Y%m%d")
+        r["진입가"] = entry
+        ib = idx.get(s["시장"])
+        for n in HOLDS:
+            e = p + n - 1
+            if e < len(h):
+                r[f"수익률_{n}일"] = float(h["종가"].iloc[e]) / entry - 1
+                if ib is not None:
+                    try:
+                        i0 = ib.index.searchsorted(h.index[p])
+                        i1 = ib.index.searchsorted(h.index[e])
+                        r[f"지수_{n}일"] = float(ib["종가"].iloc[i1]) / float(ib["시가"].iloc[i0]) - 1
+                    except Exception:  # noqa: BLE001
+                        pass
+                b = baseline.get(n)
+                if b is not None and s["날짜"] in b.index:
+                    r[f"기준선_{n}일"] = float(b.loc[s["날짜"]])
+        # 손절 규칙 (20일)
+        stop = float(s["손절가"])
+        e = min(p + 19, len(h) - 1)
+        if p + 19 < len(h):
+            exit_px, hit = float(h["종가"].iloc[e]), False
+            for k in range(p, e + 1):
+                o, lo = float(h["시가"].iloc[k]), float(h["저가"].iloc[k])
+                if o <= stop:
+                    exit_px, hit = o, True
+                    break
+                if lo <= stop:
+                    exit_px, hit = stop, True
+                    break
+            r["손절규칙_수익률"] = exit_px / entry - 1
+            r["손절발동"] = hit
+        r["손절폭"] = stop / entry - 1
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
+def baseline_returns(hist: dict, day_rows: dict[str, pd.DataFrame], cfg: S.Config, names: dict) -> dict:
+    """날짜별: 거래대금 30억 이상 보통주 전체의 n일 평균 수익률 (다음날 시가 진입)"""
+    out = {n: {} for n in HOLDS}
+    for d, day in day_rows.items():
+        ts = pd.Timestamp(d)
+        tick = [t for t in day.index[(day["거래대금"] >= BASELINE_MIN_VALUE) & (day["시가"] > 0)]
+                if S.is_common_stock(t, names.get(t, ""), cfg)]
+        acc = {n: [] for n in HOLDS}
+        for t in tick:
+            h = hist.get(t)
+            if h is None:
+                continue
+            p = h.index.searchsorted(ts, side="right")
+            if p >= len(h) or h["시가"].iloc[p] <= 0:
+                continue
+            for n in HOLDS:
+                if p + n - 1 < len(h):
+                    acc[n].append(float(h["종가"].iloc[p + n - 1]) / float(h["시가"].iloc[p]) - 1)
+        for n in HOLDS:
+            if acc[n]:
+                out[n][d] = float(np.mean(acc[n]))
+    return {n: pd.Series(v) for n, v in out.items()}
+
+
+def dedup(sig: pd.DataFrame, tdays: list[str]) -> pd.DataFrame:
+    pos = {d: i for i, d in enumerate(tdays)}
+    keep, last = [], {}
+    for i, s in sig.sort_values("날짜").iterrows():
+        k = (s["전략"], s["종목코드"])
+        p = pos[s["날짜"]]
+        if k in last and p - last[k] < DEDUP_DAYS:
+            continue
+        last[k] = p
+        keep.append(i)
+    return sig.loc[keep]
+
+
+def stats(df: pd.DataFrame) -> dict:
+    o = {"신호수": int(len(df)), "종목수": int(df["종목코드"].nunique()) if len(df) else 0,
+         "신호일수": int(df["날짜"].nunique()) if len(df) else 0}
+    for n in HOLDS:
+        col = f"수익률_{n}일"
+        x = df[col].dropna() if col in df else pd.Series(dtype=float)
+        o[f"{n}일"] = None if x.empty else {
+            "표본": int(len(x)),
+            "승률": round(float((x > 0).mean()), 4),
+            "평균": round(float(x.mean()), 4),
+            "중앙값": round(float(x.median()), 4),
+            "최저": round(float(x.min()), 4),
+            "최고": round(float(x.max()), 4),
+            "지수대비": round(float((x - df.loc[x.index, f"지수_{n}일"]).mean()), 4)
+            if f"지수_{n}일" in df and df.loc[x.index, f"지수_{n}일"].notna().any() else None,
+            "기준선대비": round(float((x - df.loc[x.index, f"기준선_{n}일"]).mean()), 4)
+            if f"기준선_{n}일" in df and df.loc[x.index, f"기준선_{n}일"].notna().any() else None,
+        }
+    y = df["손절규칙_수익률"].dropna() if "손절규칙_수익률" in df else pd.Series(dtype=float)
+    o["손절규칙"] = None if y.empty else {
+        "표본": int(len(y)),
+        "승률": round(float((y > 0).mean()), 4),
+        "평균": round(float(y.mean()), 4),
+        "발동률": round(float(df.loc[y.index, "손절발동"].astype(bool).mean()), 4),
+        "평균손절폭": round(float(df.loc[y.index, "손절폭"].mean()), 4),
+        "손절없이_20일평균": round(float(df.loc[y.index, "수익률_20일"].mean()), 4)
+        if "수익률_20일" in df else None,
+    }
+    return o
+
+
+def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> dict:
+    base = datetime.strptime(end, "%Y%m%d").date()
+    start = (base - timedelta(days=int((days + 220) * 1.5))).strftime("%Y%m%d")
+    ref = md.history(start, end, "005930")
+    all_days = [x.strftime("%Y%m%d") for x in ref.index]
+    need = days + 200                               # 지표 워밍업 ~181일 + 여유
+    tdays = all_days[-need:]
+    test_days = tdays[-days:]
+    flow_days = tdays[-(days + 10):]
+    log(f"[1] 거래일 {len(tdays)} (평가 {test_days[0]}~{test_days[-1]})")
+
+    panel, flows = collect(md, tdays, flow_days)
+    names = {}
+    for t in panel["종목코드"].unique():
+        try:
+            names[t] = md.name(t)
+        except Exception:  # noqa: BLE001
+            names[t] = ""
+    log(f"[2] 시세 {len(panel):,}행 · 종목 {panel['종목코드'].nunique():,}")
+
+    hist = adjusted_histories(panel)
+    day_rows = {d: g.set_index("종목코드") for d, g in panel.groupby("날짜")}
+
+    idx = {}
+    for mkt, code in (("KOSPI", "1001"), ("KOSDAQ", "2001")):
+        try:
+            idx[mkt] = md.index_ohlcv(start, end, code)
+        except Exception as e:  # noqa: BLE001
+            log(f"  지수 실패 {code}: {e!r}")
+
+    sigs = []
+    t0 = time.time()
+    for i, d in enumerate(test_days):
+        if d not in day_rows:
+            continue
+        sigs += signals_for_day(d, day_rows[d], hist, flows, flow_days, cfg, names)
+        if i % 25 == 0:
+            log(f"  신호 {i + 1}/{len(test_days)} 누적 {len(sigs)} ({time.time() - t0:.0f}s)")
+    sig = pd.DataFrame(sigs)
+    log(f"[3] 원신호 {len(sig)}")
+    if sig.empty:
+        summary = {"기간": [test_days[0], test_days[-1]], "전략": {}, "메모": "신호 없음"}
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        return summary
+    sig = dedup(sig, tdays)
+    log(f"[4] 중복 제거 후 {len(sig)}")
+
+    base_ret = baseline_returns(hist, {d: day_rows[d] for d in test_days if d in day_rows}, cfg, names)
+    res = forward(sig, hist, idx, base_ret)
+
+    summary = {
+        "기간": [test_days[0], test_days[-1]],
+        "생성시각": datetime.now().isoformat(timespec="seconds"),
+        "방법": {
+            "진입": "신호 다음 거래일 시가", "청산": "5/10/20 거래일째 종가",
+            "손절규칙": "20일 보유 중 신호일 기준 최근 20일 저점 이탈 시 청산(시가가 이미 아래면 시가)",
+            "중복제거": f"같은 전략·종목은 {DEDUP_DAYS}거래일 내 첫 신호만",
+            "지수대비": "같은 구간 KOSPI/KOSDAQ 지수 수익률을 뺀 값의 평균",
+            "기준선대비": "같은 날 거래대금 30억 이상 보통주 전체 평균(무작위 선택)을 뺀 값의 평균",
+            "미반영": "수수료·세금·슬리피지, DART 공시 필터, 과거 관리종목 지정",
+        },
+        "기준선": {f"{n}일": round(float(v.mean()), 4) if len(v) else None for n, v in base_ret.items()},
+        "전략": {},
+    }
+    for key in ("surge", "quiet", "dryup", "reversal", "pullback"):
+        sub = res[res["전략"] == key] if not res.empty else res
+        st = stats(sub)
+        st["점수70이상"] = stats(sub[sub["총점"] >= 70]) if len(sub) else None
+        st["점수70미만"] = stats(sub[sub["총점"] < 70]) if len(sub) else None
+        summary["전략"][key] = st
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    res.to_csv(out_dir / "signals.csv", index=False, encoding="utf-8-sig")
+    (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    log(f"[완료] {out_dir}")
+    return summary
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--end", help="평가 마지막 신호일 YYYYMMDD (기본: 최근 영업일)")
+    ap.add_argument("--days", type=int, default=250)
+    ap.add_argument("--out", default="results/backtest")
+    a = ap.parse_args()
+    if not (os.getenv("KRX_ID") and os.getenv("KRX_PW")):
+        raise SystemExit("KRX_ID / KRX_PW 환경변수를 설정하세요.")
+    cfg = S.Config()
+    md = S.MarketData(0.15)
+    end = a.end or md.nearest_business_day(datetime.now().strftime("%Y%m%d"))
+    run(end, a.days, Path(a.out), md, cfg)
+
+
+if __name__ == "__main__":
+    main()
