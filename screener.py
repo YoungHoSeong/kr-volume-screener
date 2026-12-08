@@ -178,6 +178,15 @@ def volume_profile_levels(h: pd.DataFrame, close: float, days: int = 60, bins: i
     return (round(above[0]) if above else None, round(below[0]) if below else None)
 
 
+def sanitize(h: pd.DataFrame) -> pd.DataFrame:
+    """거래정지일 등 시가·고가·저가가 0 인 행은 종가로 채운다 (네이버 일봉 특성)"""
+    h = h.copy()
+    h = h[h["종가"] > 0]
+    for col in ("시가", "고가", "저가"):
+        h[col] = h[col].where(h[col] > 0, h["종가"])
+    return h
+
+
 def compute_metrics(h: pd.DataFrame, cfg: Config) -> dict:
     c, hi, lo, v = h["종가"], h["고가"], h["저가"], h["거래량"]
     close = float(c.iloc[-1])
@@ -489,12 +498,23 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                 if t in pre.index:
                     rej["이력 부족"] = rej.get("이력 부족", 0) + 1
             continue
-        m = compute_metrics(h, cfg)
+        try:
+            h = sanitize(h)
+            m = compute_metrics(h, cfg)
+            ex = extra_metrics(h)
+        except Exception as e:  # noqa: BLE001  종목 하나의 데이터 이상이 전체를 멈추지 않게
+            print(f"  계산 오류 {t} {s['종목명']}: {e!r}", file=sys.stderr)
+            if t in pre_a.index:
+                excluded.append({"종목코드": t, "종목명": s["종목명"], "사유": "데이터 이상(계산 오류)"})
+            for pre, rej in ((pre_b, rej_b), (pre_c, rej_c)):
+                if t in pre.index:
+                    rej["데이터 이상"] = rej.get("데이터 이상", 0) + 1
+            continue
         row = {"종목코드": t, "종목명": s["종목명"], "시장": s["시장"], "종가": int(s["종가"]),
                "등락률": round(float(s["등락률"]), 2), "거래대금": int(s["거래대금"]),
                "시가총액": s.get("시가총액"),
                "회전율": round(s["거래대금"] / s["시가총액"], 4) if s.get("시가총액") else None,
-               **m, **extra_metrics(h)}
+               **m, **ex}
         if abs(m["당일거래량"] - s["거래량"]) / max(s["거래량"], 1) > 0.01:
             row["데이터경고"] = f"거래량 소스 불일치 KRX={int(s['거래량'])} 네이버={m['당일거래량']}"
         if t in comb.index:
