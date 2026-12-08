@@ -595,6 +595,27 @@ def analyze_sectors(md: MarketData, d: str, start: str, cfg: Config) -> tuple[li
     return rows, {c: v[0] for c, v in member_of.items()}
 
 
+def price_levels(r: dict) -> dict:
+    """규칙 기반 참고 레벨: 진입 참고(현재가 아래 최근접 지지), 무효화(최근 20일 저점), 1차 저항(현재가 위 최근접)"""
+    close = float(r["종가"])
+    def ok(x):
+        return x is not None and not (isinstance(x, float) and np.isnan(x))
+    sup = [float(x) for x in (r.get("매물대_지지"), r.get("MA20"), r.get("MA60")) if ok(x) and float(x) < close]
+    res = [float(x) for x in (r.get("매물대_저항"), r.get("20일_박스상단"), r.get("60일고가"), r.get("MA120"))
+           if ok(x) and float(x) > close * 1.005]
+    stop = float(r["최근20일저점"])
+    entry = max(sup) if sup else close
+    if entry <= stop:
+        entry = close
+    target = min(res) if res else None
+    out = {"진입참고": round(entry), "무효화": round(stop), "1차저항": round(target) if target else None,
+           "손절폭_현재가": round(stop / close - 1, 4),
+           "저항까지_현재가": round(target / close - 1, 4) if target else None}
+    out["손익비_현재가"] = round((target - close) / (close - stop), 2) if target and close > stop else None
+    out["손익비_진입참고"] = round((target - entry) / (entry - stop), 2) if target and entry > stop else None
+    return out
+
+
 def tier_simple(r: dict) -> str:
     risky = isinstance(r.get("공시_리스크"), str) and any(
         k in r["공시_리스크"] for k in ("희석/오버행", "거래소 경고/상폐위험"))
@@ -815,6 +836,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         out = []
         for t in codes:
             r = dict(rows[t])
+            r.update(price_levels(r))
             r.update(scorer(r))
             r["제안등급"] = tierer(r)
             out.append(r)

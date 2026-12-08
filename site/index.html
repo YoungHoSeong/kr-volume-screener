@@ -58,6 +58,17 @@
   .st.s2 { color: var(--ink); background: var(--bar); } .st.s3 { color: var(--sub); background: var(--bar); }
   .st.s4 { color: var(--t3); background: var(--t3-bg); }
   .sec .meta { color: var(--sub); font-size: 12px; grid-column: 1 / -1; }
+  .lvbox { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; }
+  .lvbox .lv b { font-size: 15px; }
+  .lvbox .lv small { display: block; color: var(--sub); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .rr { margin-top: 6px; font-size: 12px; color: var(--sub); }
+  .btwrap { overflow-x: auto; margin: 8px -4px 0; }
+  .bt { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .bt td, .bt th { white-space: nowrap; }
+  .bt th, .bt td { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: right; }
+  .bt th:first-child, .bt td:first-child { text-align: left; }
+  .bt th { color: var(--sub); font-weight: 600; font-size: 12px; }
+  .verdict { font-size: 13px; margin-top: 8px; }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 10px 0;
   }
@@ -182,6 +193,7 @@ const STRATS = [
   { key: "pullback", name: "눌림목", desc: "상승 추세(정배열, 60일 +15% 이상)에서 20일 고점 대비 5~15% 조정받아 MA20~MA60 구간에서 거래량이 줄어든 종목",
     bars: [["추세", "점수_추세", 20], ["조정폭", "점수_조정폭", 20], ["지지 근접", "점수_지지", 20], ["거래량 감소", "점수_거래량", 20], ["수급", "점수_수급", 20]] },
   { key: "sectors", name: "업종 추세", desc: "업종 지수의 추세 상태. 하락→전환 시도와 상승 추세 눌림 업종을 먼저 보여줍니다.", sector: true },
+  { key: "backtest", name: "검증", desc: "과거 1년 동안 각 전략 신호를 다음 날 시가에 샀다고 가정한 성과입니다. 수수료·세금·슬리피지는 빠져 있습니다.", backtest: true },
 ];
 let CUR = { date: null, strat: "surge" };
 
@@ -255,6 +267,16 @@ function card(c, strat) {
   top.append(sc);
   k.append(top);
 
+  if (c["무효화"] != null) {
+    const lb = el("div", "lvbox");
+    const lvl = (label, v, sub) => { const d = el("div", "lv"); d.append(el("span", null, label)); d.append(el("b", null, v == null ? "-" : num(v))); if (sub) d.append(el("small", null, sub)); lb.append(d); };
+    lvl("진입 참고", c["진입참고"], c["진입참고"] != null ? pct(c["진입참고"] / c["종가"] - 1) : null);
+    lvl("무효화(손절 참고)", c["무효화"], pct(c["손절폭_현재가"]));
+    lvl("1차 저항", c["1차저항"], c["저항까지_현재가"] != null ? pct(c["저항까지_현재가"]) : null);
+    k.append(lb);
+    const rr = (x) => x == null ? "-" : `${Number(x).toFixed(1)} : 1`;
+    k.append(el("div", "rr", `손익비 — 현재가 ${rr(c["손익비_현재가"])} · 진입 참고가 ${rr(c["손익비_진입참고"])}  (규칙 기반 참고치, 투자 권유 아님)`));
+  }
   const g = el("dl", "grid");
   specific(g, strat.key, c);
   k.append(g);
@@ -302,6 +324,7 @@ function stat(box, label, v) {
 }
 
 function dayStrat(day, key) {
+  if (key === "backtest") return { available: !!DATA.backtest, candidates: [], excluded_summary: {} };
   if (key === "sectors") return { available: Array.isArray(day.sectors), candidates: day.sectors || [], excluded_summary: {} };
   if (day.strategies) return day.strategies[key] || { available: false, candidates: [], excluded_summary: {} };
   // 구버전 data.json 호환
@@ -340,7 +363,7 @@ function renderTabs(day) {
     b.type = "button"; b.setAttribute("role", "tab");
     b.setAttribute("aria-selected", String(st.key === CUR.strat));
     const n = st.sector ? ds.candidates.filter((r) => SEC_ORDER[r["상태"]] <= 1).length : ds.candidates.length;
-    b.append(el("span", "n", ds.available ? String(n) : "-"));
+    if (!st.backtest) b.append(el("span", "n", ds.available ? String(n) : "-"));
     b.addEventListener("click", () => { CUR.strat = st.key; sync(); render(); });
     t.append(b);
     if (st.key === CUR.strat) requestAnimationFrame(() => b.scrollIntoView({ inline: "center", block: "nearest" }));
@@ -365,6 +388,7 @@ function render() {
   $("desc").textContent = st.desc;
 
   const s = $("stats"); s.replaceChildren();
+  if (st.backtest) { renderBacktest(s); footer(m); return; }
   if (st.sector) {
     const cnt = (name) => ds.candidates.filter((r) => r["상태"] === name).length;
     stat(s, "전환 시도", ds.available ? String(cnt("하락→전환 시도")) : "-");
@@ -409,6 +433,66 @@ function render() {
   for (const [k, v] of ents) x.append(el("span", "chip", `${k} ${v}건`));
 
   footer(m);
+}
+
+function renderBacktest(statsBox) {
+  const bt = DATA.backtest;
+  const l = $("list"); l.replaceChildren();
+  $("excl").replaceChildren(el("span", "chip", "해당 없음"));
+  if (!bt) { l.append(el("div", "card empty", "아직 백테스트 결과가 없습니다.")); return; }
+  const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+  const W = (x) => x == null ? "-" : `${(x * 100).toFixed(0)}%`;
+  stat(statsBox, "평가 기간", `${fmtD(bt["기간"][0]).slice(2)}~`);
+  stat(statsBox, "기준선 20일", P(bt["기준선"]?.["20일"]));
+  stat(statsBox, "총 신호", String(Object.values(bt["전략"]).reduce((a, v) => a + (v["신호수"] || 0), 0)));
+
+  for (const sx of STRATS.filter((x) => !x.sector && !x.backtest)) {
+    const v = bt["전략"][sx.key];
+    const k = el("div", "card");
+    const top = el("div", "row");
+    const left = el("div");
+    left.append(el("span", "name", sx.name));
+    left.append(el("span", "code", `신호 ${v?.["신호수"] ?? 0}건 · ${v?.["종목수"] ?? 0}종목`));
+    top.append(left);
+    k.append(top);
+    if (!v || !v["신호수"]) { k.append(el("div", "disc", "기간 중 신호 없음")); l.append(k); continue; }
+    const tb = el("table", "bt");
+    const hr = el("tr");
+    for (const h of ["보유", "승률", "평균", "중앙값", "지수대비", "기준선대비", "최저"]) hr.append(el("th", null, h));
+    tb.append(hr);
+    for (const n of [5, 10, 20]) {
+      const x = v[`${n}일`]; if (!x) continue;
+      const tr = el("tr");
+      tr.append(el("td", null, `${n}일`));
+      tr.append(el("td", null, W(x["승률"])));
+      tr.append(el("td", sign(x["평균"]), P(x["평균"])));
+      tr.append(el("td", null, P(x["중앙값"])));
+      tr.append(el("td", sign(x["지수대비"]), P(x["지수대비"])));
+      tr.append(el("td", sign(x["기준선대비"]), P(x["기준선대비"])));
+      tr.append(el("td", null, P(x["최저"])));
+      tb.append(tr);
+    }
+    const sr = v["손절규칙"];
+    if (sr) {
+      const tr = el("tr");
+      tr.append(el("td", null, "손절규칙"));
+      tr.append(el("td", null, W(sr["승률"])));
+      tr.append(el("td", sign(sr["평균"]), P(sr["평균"])));
+      tr.append(el("td", null, `발동 ${W(sr["발동률"])}`));
+      tr.append(el("td", null, `폭 ${P(sr["평균손절폭"])}`));
+      tr.append(el("td", null, ""));
+      tr.append(el("td", null, ""));
+      tb.append(tr);
+    }
+    const wrap = el("div", "btwrap"); wrap.append(tb); k.append(wrap);
+    const hi = v["점수70이상"]?.["20일"], lo = v["점수70미만"]?.["20일"];
+    if (hi || lo) k.append(el("div", "rr", `점수 70↑ 20일 평균 ${P(hi?.["평균"])} (${hi?.["표본"] ?? 0}건) · 70↓ ${P(lo?.["평균"])} (${lo?.["표본"] ?? 0}건)`));
+    if (bt["판정"]?.[sx.key]) k.append(el("div", "verdict", bt["판정"][sx.key]));
+    l.append(k);
+  }
+  const note = el("div", "card disc");
+  note.textContent = `방법: ${Object.entries(bt["방법"] || {}).map(([a, b]) => `${a} — ${b}`).join(" / ")}`;
+  l.append(note);
 }
 
 function footer(m) {

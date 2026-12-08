@@ -72,7 +72,10 @@ def main():
                      "sectors": records(read_csv(sp)) if sp.exists() else None})
     SITE.mkdir(exist_ok=True)
     kst = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
-    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days}, ensure_ascii=False), encoding="utf-8")
+    bt_path = RESULTS / "backtest" / "summary.json"
+    backtest = json.loads(bt_path.read_text(encoding="utf-8")) if bt_path.exists() else None
+    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest},
+                                               ensure_ascii=False), encoding="utf-8")
     print(f"site/data.json: {len(days)}일")
 
 
