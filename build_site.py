@@ -47,6 +47,33 @@ def records(df: pd.DataFrame) -> list[dict]:
     return [{k: clean(v) for k, v in row.items()} for row in df.to_dict("records")]
 
 
+def verdicts(sig_path: Path, bt: dict):
+    """20일 기준선 대비 초과수익과 월별 일관성으로 전략별 판정"""
+    msgs, monthly, passed = {}, {}, []
+    sig = pd.read_csv(sig_path, dtype={"종목코드": str}) if sig_path.exists() else pd.DataFrame()
+    for key, v in (bt.get("전략") or {}).items():
+        x = sig[sig["전략"] == key].dropna(subset=["수익률_20일", "기준선_20일"]) if not sig.empty else sig
+        st = (v or {}).get("20일")
+        if x is None or len(x) < 30 or not st:
+            msgs[key] = "표본 부족 — 판정 보류"
+            continue
+        ex = x["수익률_20일"] - x["기준선_20일"]
+        m = ex.groupby(x["날짜"].astype(str).str[:6]).mean()
+        ratio = round(float((m > 0).mean()), 2)
+        monthly[key] = ratio
+        b, idx = st["기준선대비"], st["지수대비"]
+        if b is not None and b > 0.005 and ratio >= 0.6:
+            passed.append(key)
+            msgs[key] = (f"✅ 검증 통과 — 20일 기준 같은 날 무작위 선택보다 평균 {b:+.1%}, "
+                         f"월별 {int(ratio * 100)}%가 우위. 다만 지수 대비 {idx:+.1%}로 지수 보유보다는 못했습니다.")
+        elif b is not None and b < -0.005:
+            msgs[key] = (f"❌ 검증 미통과 — 무작위 선택보다 평균 {b:+.1%}, 월별 우위 {int(ratio * 100)}%. "
+                         f"이 신호만으로 매수하는 것은 과거에 불리했습니다.")
+        else:
+            msgs[key] = f"⚠️ 효과 불분명 — 무작위 선택 대비 {b:+.1%}, 월별 우위 {int(ratio * 100)}%."
+    return msgs, monthly, passed
+
+
 def main():
     days = []
     for d in sorted((p for p in RESULTS.iterdir() if p.is_dir() and re.fullmatch(r"\d{8}", p.name)), reverse=True)[:KEEP_DAYS]:
@@ -74,6 +101,8 @@ def main():
     kst = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
     bt_path = RESULTS / "backtest" / "summary.json"
     backtest = json.loads(bt_path.read_text(encoding="utf-8")) if bt_path.exists() else None
+    if backtest:
+        backtest["판정"], backtest["월별양수비율"], backtest["통과"] = verdicts(RESULTS / "backtest" / "signals.csv", backtest)
     (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest},
                                                ensure_ascii=False), encoding="utf-8")
     print(f"site/data.json: {len(days)}일")

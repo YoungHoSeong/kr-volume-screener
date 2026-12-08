@@ -182,6 +182,8 @@ function level(box, label, v) {
 }
 
 const STRATS = [
+  { key: "combo", name: "종합 관찰", desc: "백테스트를 통과한 전략의 후보만 모았습니다. 규칙 기반 결과이며 투자 권유가 아닙니다.", combo: true,
+    bars: [] },
   { key: "surge", name: "거래량 급증", desc: "거래량이 평소의 2.5배 이상 터졌지만 주가는 아직 ±3% 안에 있는 종목",
     bars: [["거래량", "점수_거래량", 25], ["안정성", "점수_안정성", 20], ["수급", "점수_수급", 20], ["유동성", "점수_유동성", 15], ["기술", "점수_기술", 20]] },
   { key: "quiet", name: "조용한 매집", desc: "외국인+기관 합산 순매수가 연속되는데 거래량은 평이하고 주가는 횡보 중인 종목",
@@ -195,7 +197,7 @@ const STRATS = [
   { key: "sectors", name: "업종 추세", desc: "업종 지수의 추세 상태. 하락→전환 시도와 상승 추세 눌림 업종을 먼저 보여줍니다.", sector: true },
   { key: "backtest", name: "검증", desc: "과거 1년 동안 각 전략 신호를 다음 날 시가에 샀다고 가정한 성과입니다. 수수료·세금·슬리피지는 빠져 있습니다.", backtest: true },
 ];
-let CUR = { date: null, strat: "surge" };
+let CUR = { date: null, strat: "combo" };
 
 function specific(g, key, c) {
   if (key === "quiet") {
@@ -324,6 +326,13 @@ function stat(box, label, v) {
 }
 
 function dayStrat(day, key) {
+  if (key === "combo") {
+    const ok = DATA.backtest?.["통과"] || [];
+    const cands = [];
+    for (const k of ok) for (const c of (dayStrat(day, k).candidates || [])) cands.push({ ...c, _strat: k });
+    cands.sort((a, b) => (b["총점"] ?? 0) - (a["총점"] ?? 0));
+    return { available: !!DATA.backtest, candidates: cands, excluded_summary: {} };
+  }
   if (key === "backtest") return { available: !!DATA.backtest, candidates: [], excluded_summary: {} };
   if (key === "sectors") return { available: Array.isArray(day.sectors), candidates: day.sectors || [], excluded_summary: {} };
   if (day.strategies) return day.strategies[key] || { available: false, candidates: [], excluded_summary: {} };
@@ -386,6 +395,10 @@ function render() {
 
   renderTabs(day);
   $("desc").textContent = st.desc;
+  const vd = DATA.backtest?.["판정"]?.[st.key];
+  if (vd) { const b = el("div", "verdict", vd); $("desc").append(document.createElement("br"), b); }
+  if (st.combo && !(DATA.backtest?.["통과"] || []).length) $("desc").append(el("div", "verdict", "아직 검증을 통과한 전략이 없습니다."));
+  if (st.combo) { const ok = (DATA.backtest?.["통과"] || []).map((k) => STRATS.find((x) => x.key === k)?.name); if (ok.length) $("desc").append(el("div", "verdict", `포함 전략: ${ok.join(", ")}`)); }
 
   const s = $("stats"); s.replaceChildren();
   if (st.backtest) { renderBacktest(s); footer(m); return; }
@@ -409,7 +422,7 @@ function render() {
   const tiers = ds.candidates.reduce((a, c) => (a[tierClass(c["제안등급"])]++, a), { t1: 0, t2: 0, t3: 0 });
   stat(s, "후보 종목", ds.available ? String(ds.candidates.length) : "-");
   stat(s, "최우선 관찰", ds.available ? String(tiers.t1) : "-");
-  const total = STRATS.filter((x) => !x.sector).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
+  const total = STRATS.filter((x) => !x.sector && !x.combo && !x.backtest).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
   stat(s, "전체 전략 합계", String(total));
 
   const l = $("list"); l.replaceChildren();
@@ -424,7 +437,12 @@ function render() {
     e.append(document.createTextNode("이날은 이 전략의 조건을 모두 만족한 종목이 없었습니다."));
     l.append(e);
   } else {
-    for (const c of ds.candidates) l.append(card(c, st));
+    for (const c of ds.candidates) {
+      const own = st.combo ? STRATS.find((x) => x.key === c._strat) : st;
+      const cd = card(c, own);
+      if (st.combo) cd.insertBefore(el("div", "rr", `전략: ${own.name}`), cd.children[1]);
+      l.append(cd);
+    }
   }
 
   const x = $("excl"); x.replaceChildren();
@@ -446,7 +464,7 @@ function renderBacktest(statsBox) {
   stat(statsBox, "기준선 20일", P(bt["기준선"]?.["20일"]));
   stat(statsBox, "총 신호", String(Object.values(bt["전략"]).reduce((a, v) => a + (v["신호수"] || 0), 0)));
 
-  for (const sx of STRATS.filter((x) => !x.sector && !x.backtest)) {
+  for (const sx of STRATS.filter((x) => !x.sector && !x.backtest && !x.combo)) {
     const v = bt["전략"][sx.key];
     const k = el("div", "card");
     const top = el("div", "row");
@@ -487,6 +505,7 @@ function renderBacktest(statsBox) {
     const wrap = el("div", "btwrap"); wrap.append(tb); k.append(wrap);
     const hi = v["점수70이상"]?.["20일"], lo = v["점수70미만"]?.["20일"];
     if (hi || lo) k.append(el("div", "rr", `점수 70↑ 20일 평균 ${P(hi?.["평균"])} (${hi?.["표본"] ?? 0}건) · 70↓ ${P(lo?.["평균"])} (${lo?.["표본"] ?? 0}건)`));
+    if (bt["월별양수비율"]?.[sx.key] != null) k.append(el("div", "rr", `월별로 무작위 선택보다 나았던 달: ${Math.round(bt["월별양수비율"][sx.key] * 100)}%`));
     if (bt["판정"]?.[sx.key]) k.append(el("div", "verdict", bt["판정"][sx.key]));
     l.append(k);
   }
@@ -509,7 +528,7 @@ fetch("data.json", { cache: "no-store" })
     $("gen").textContent = `업데이트 ${d.generated} · ${d.days.length}거래일 보관`;
     const sel = $("date");
     for (const day of d.days) {
-      const n = STRATS.filter((x) => !x.sector).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
+      const n = STRATS.filter((x) => !x.sector && !x.combo && !x.backtest).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
       const o = el("option", null, `${fmtD(day.date)} · ${n}종목`);
       o.value = day.date; sel.append(o);
     }
