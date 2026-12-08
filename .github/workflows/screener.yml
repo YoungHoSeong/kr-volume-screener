@@ -9,7 +9,7 @@ on:
         description: "기준일 YYYYMMDD (비우면 최근 영업일)"
         required: false
       vol_ratio:
-        description: "테스트용 거래량배수 기준 (비우면 3.0, 결과는 <날짜>-test 로 저장)"
+        description: "테스트용 거래량배수 기준 (비우면 2.5, 결과는 <날짜>-test 로 저장)"
         required: false
 
 permissions:

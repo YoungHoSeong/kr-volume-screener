@@ -34,7 +34,7 @@ import pandas as pd
 @dataclass
 class Config:
     min_trading_value: int = 10_000_000_000      # 거래대금 100억 원 이상
-    min_vol_ratio: float = 3.0                   # 당일 거래량 / 직전 20일 평균(당일 제외)
+    min_vol_ratio: float = 2.5                   # 당일 거래량 / 직전 20일 평균(당일 제외)
     chg_lower: float = -3.0                      # 당일 등락률 > -3%
     chg_upper: float = 3.0                       # 당일 등락률 < +3%
     max_ret_5d: float = 0.05                     # 5일 누적 +5% 초과 제외
