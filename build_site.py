@@ -39,23 +39,34 @@ def read_csv(p: Path) -> pd.DataFrame:
     return pd.read_csv(p, dtype={"종목코드": str})
 
 
+STRATS = [("surge", "candidates.csv"), ("quiet", "candidates_quiet.csv"), ("dryup", "candidates_dryup.csv")]
+
+
+def records(df: pd.DataFrame) -> list[dict]:
+    return [{k: clean(v) for k, v in row.items()} for row in df.to_dict("records")]
+
+
 def main():
     days = []
     for d in sorted((p for p in RESULTS.iterdir() if p.is_dir() and re.fullmatch(r"\d{8}", p.name)), reverse=True)[:KEEP_DAYS]:
         meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
-        cand = read_csv(d / "candidates.csv")
         exc = read_csv(d / "excluded.csv")
-        summary = {}
+        surge_ex = {}
         if not exc.empty:
             for r in exc["사유"]:
                 k = next((v for key, v in CATS if key in r), "기타")
-                summary[k] = summary.get(k, 0) + 1
-        days.append({
-            "date": d.name,
-            "meta": meta,
-            "candidates": [{k: clean(v) for k, v in row.items()} for row in cand.to_dict("records")],
-            "excluded_summary": dict(sorted(summary.items(), key=lambda x: -x[1])),
-        })
+                surge_ex[k] = surge_ex.get(k, 0) + 1
+        strat_meta = meta.get("전략", {})
+        strategies = {}
+        for key, fname in STRATS:
+            p = d / fname
+            strategies[key] = {
+                "available": p.exists(),             # 전략 추가 이전 날짜는 False
+                "candidates": records(read_csv(p)),
+                "excluded_summary": dict(sorted(surge_ex.items(), key=lambda x: -x[1])) if key == "surge"
+                else (strat_meta.get(key, {}).get("제외요약") or {}),
+            }
+        days.append({"date": d.name, "meta": meta, "strategies": strategies})
     SITE.mkdir(exist_ok=True)
     kst = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
     (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days}, ensure_ascii=False), encoding="utf-8")

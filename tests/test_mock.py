@@ -1,52 +1,103 @@
-import sys, json
+"""KRX 접속 없이 파이프라인 전체를 검증하는 목 테스트: python -I tests/test_mock.py"""
+import json
+import sys
 from pathlib import Path
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import numpy as np, pandas as pd
+import numpy as np
+import pandas as pd
+
 import screener as S
 
 D = "20261208"
 days = pd.bdate_range(end="2026-12-08", periods=280)
 rng = np.random.default_rng(0)
 
+
 def make(kind):
-    n=len(days); c=np.full(n,10000.0); v=np.full(n,1_000_000.0)
-    c = c*(1+rng.normal(0,0.005,n)).cumprod()
-    if kind=="good":   # 횡보 + 당일 5배
-        c[-60:] = 9000*(1+rng.normal(0,0.004,60)); c[:-60]=c[:-60]*1.3; v[-1]=5_000_000; c[-1]=c[-2]*1.01
-    if kind=="ran":    # 20일 +15%
-        c[-21:] = np.linspace(9000,10500,21); v[-1]=4_000_000
-    if kind=="low_vol":
-        c[-60:] = 9000; v[-1]=1_500_000
-    if kind=="newhigh":
-        c[-60:] = 9000; c[-1]=c[-2]*1.02; c[:-60]=7000; v[-1]=6_000_000
-    df=pd.DataFrame({"시가":c,"고가":c*1.01,"저가":c*0.99,"종가":c,"거래량":v},index=days)
+    n = len(days)
+    c = 10000 * (1 + rng.normal(0, 0.005, n)).cumprod()
+    v = np.full(n, 1_000_000.0)
+    o = None
+    if kind in ("good", "ref"):        # A: 횡보 + 당일 5배
+        c[-60:] = 9000 * (1 + rng.normal(0, 0.004, 60)); c[:-60] *= 1.3
+        v[-1] = 5_000_000; c[-1] = c[-2] * 1.01
+    if kind == "ran":                  # A 제외: 20일 +15%
+        c[-21:] = np.linspace(9000, 10500, 21); v[-1] = 4_000_000
+    if kind == "low_vol":              # A 제외: 거래량 부족
+        c[-60:] = 9000; v[-1] = 1_500_000
+    if kind == "newhigh":              # A 제외: 52주 신고가
+        c[-60:] = 9000; c[-1] = c[-2] * 1.02; c[:-60] = 7000; v[-1] = 6_000_000
+    if kind == "quiet":                # B: 횡보 + 평이한 거래량 (수급은 net_purchase 목에서 부여)
+        c[:-60] *= 1.4
+        c[-60:] = 9000 * (1 + rng.normal(0, 0.003, 60))
+        v[-1] = 1_200_000
+    if kind == "dry":                  # C: 거래량 고갈 + 수축 후 첫 증가
+        c[:-140] *= 1.4
+        c[-140:-30] = 9000 * (1 + rng.normal(0, 0.01, 110))
+        c[-30:] = 9000 * (1 + rng.normal(0, 0.0015, 30))
+        v[-140:-20] = 1_000_000; v[-20:] = 400_000; v[-1] = 800_000; c[-1] = c[-2] * 1.015
+        o = c.copy(); o[-1] = c[-2]
+    df = pd.DataFrame({"시가": o if o is not None else c, "고가": c * 1.004, "저가": c * 0.996, "종가": c,
+                       "거래량": v}, index=days)
     return df
 
-H={"000010":make("good"),"000020":make("ran"),"000030":make("low_vol"),"000040":make("newhigh"),"000050":make("good")}
-NAMES={"000010":"좋은전자","000020":"오른바이오","000030":"조용화학","000040":"신고가","000050":"테스트스팩","000055":"좋은전자우"}
+
+H = {"000010": make("good"), "000020": make("ran"), "000030": make("low_vol"), "000040": make("newhigh"),
+     "000060": make("quiet"), "000070": make("dry"), "005930": make("ref")}
+NAMES = {"000010": "좋은전자", "000020": "오른바이오", "000030": "조용화학", "000040": "신고가",
+         "000050": "테스트스팩", "000055": "좋은전자우", "000060": "매집중공업", "000070": "고갈제약",
+         "005930": "삼성전자"}
+MKT = {"KOSPI": ["000010", "000020", "000030", "000040", "000060", "005930"],
+       "KOSDAQ": ["000050", "000055", "000070"]}
+
 
 class Mock:
-    def snapshot(self,d,m):
-        rows=[]
-        codes=["000010","000020","000030","000040"] if m=="KOSPI" else ["000050","000055"]
-        for t in codes:
-            h=H.get(t,H["000010"]); last=h.iloc[-1]; prev=h.iloc[-2]
-            rows.append({"티커":t,"시가":last.시가,"고가":last.고가,"저가":last.저가,"종가":last.종가,
-                         "거래량":last.거래량,"거래대금":last.종가*last.거래량*3,"등락률":(last.종가/prev.종가-1)*100})
+    def snapshot(self, d, m):
+        rows = []
+        for t in MKT[m]:
+            h = H.get(t, H["000010"]); last, prev = h.iloc[-1], h.iloc[-2]
+            rows.append({"티커": t, "시가": last.시가, "고가": last.고가, "저가": last.저가, "종가": last.종가,
+                         "거래량": last.거래량, "거래대금": last.종가 * last.거래량 * 3,
+                         "등락률": (last.종가 / prev.종가 - 1) * 100, "시가총액": last.종가 * 1e7})
         return pd.DataFrame(rows).set_index("티커")
-    def market_cap(self,d,m):
-        s=self.snapshot(d,m); return pd.DataFrame({"시가총액":s["종가"]*1e8,"상장주식수":1e8},index=s.index)
-    def name(self,t): return NAMES[t]
-    def history(self,a,b,t): return H[t]
-    def net_purchase(self,a,b,m,inv):
-        return pd.DataFrame({"순매수거래대금":[1_000_000_000 if inv in("외국인","기관합계") else -5]*5},index=list(H))
-    def nearest_business_day(self,d): return D
 
-out=Path("/tmp/scr_out")
-S.run(D,out,S.Config(),Mock(),None)
-c=pd.read_csv(out/"candidates.csv",dtype={"종목코드":str}); e=pd.read_csv(out/"excluded.csv",dtype={"종목코드":str})
-print(c[["종목코드","종목명","거래량배수","수익률_5일","수익률_20일","총점","점수_거래량","점수_안정성","점수_수급","점수_유동성","점수_기술","제안등급","공시_리스크"]].to_string())
+    def market_cap(self, d, m):
+        s = self.snapshot(d, m)
+        return pd.DataFrame({"시가총액": s["시가총액"] * 99, "상장주식수": 1e7}, index=s.index)  # 시가총액은 스냅샷 값이 우선
+
+    def name(self, t): return NAMES[t]
+    def history(self, a, b, t): return H[t]
+
+    def net_purchase(self, a, b, m, inv):
+        idx = MKT[m]
+        val = [3_000_000_000 if t == "000060" and inv in ("외국인", "기관합계")
+               else 500_000_000 if inv in ("외국인", "기관합계") and t in ("000010", "000070")
+               else -5 for t in idx]
+        return pd.DataFrame({"순매수거래대금": val}, index=idx)
+
+    def nearest_business_day(self, d): return D
+
+
+out = Path("/tmp/scr_out")
+S.run(D, out, S.Config(), Mock(), None)
+
+
+def rd(f):
+    p = out / f
+    return pd.read_csv(p, dtype={"종목코드": str}) if p.stat().st_size > 5 else pd.DataFrame()
+
+
+a, b, c, e = rd("candidates.csv"), rd("candidates_quiet.csv"), rd("candidates_dryup.csv"), rd("excluded.csv")
+meta = json.loads((out / "meta.json").read_text())
+print("A", list(a.get("종목명", [])), "B", list(b.get("종목명", [])), "C", list(c.get("종목명", [])))
 print(e.to_string())
-print(json.loads((out/"meta.json").read_text())["시장_캘린더_경고"])
-assert list(c.종목코드)==["000010"]
+print(json.dumps(meta["전략"], ensure_ascii=False, indent=1))
+if not b.empty:
+    print(b[["종목명", "합산순매수_연속일", "합산순매수_10일_시총비", "20일_박스폭", "총점"]].to_string())
+if not c.empty:
+    print(c[["종목명", "거래량배수", "거래량_20대120", "BB폭_분위", "직전10일_1.5배일수", "총점"]].to_string())
+assert set(a["종목코드"]) == {"000010", "005930"}, "A"  # 005930 은 기준용으로 good 과 동일 패턴
+assert "000060" in set(b["종목코드"]), "B"
+assert "000070" in set(c["종목코드"]), "C"
 print("OK")

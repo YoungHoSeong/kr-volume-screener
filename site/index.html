@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>거래량 급증 초기 종목 스크리너</title>
+<title>초기 수급 스크리너</title>
 <style>
   :root {
     --bg: #f6f7f9; --card: #fff; --ink: #15181d; --sub: #5b6470; --line: #e3e6ea;
@@ -42,12 +42,23 @@
   .stat { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
   .stat b { display: block; font-size: 20px; font-variant-numeric: tabular-nums; }
   .stat span { color: var(--sub); font-size: 12px; }
+  .tabs { display: flex; gap: 6px; margin: 14px 0 0; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab {
+    flex: 0 0 auto; font: inherit; font-size: 14px; padding: 8px 12px; border-radius: 999px; min-height: 38px;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; white-space: nowrap;
+  }
+  .tab[aria-selected="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 700; }
+  .tab .n { margin-left: 4px; opacity: .7; font-variant-numeric: tabular-nums; }
+  .desc { color: var(--sub); font-size: 13px; margin: 10px 2px 0; }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 10px 0;
   }
-  .row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .row > div:first-child { flex: 1; min-width: 0; }
+  .score { flex: 0 0 auto; white-space: nowrap; line-height: 1.1; }
   .name { font-size: 17px; font-weight: 700; letter-spacing: -0.3px; }
-  .code { color: var(--sub); font-size: 12px; margin-left: 6px; font-weight: 400; }
+  .code { display: block; color: var(--sub); font-size: 12px; font-weight: 400; margin-top: 2px; }
   .score { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; }
   .score small { font-size: 12px; color: var(--sub); font-weight: 500; }
   .tier { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; margin-right: 6px; }
@@ -89,12 +100,14 @@
 <div class="wrap">
   <header>
     <div>
-      <h1>거래량 급증 초기 종목</h1>
+      <h1>초기 수급 스크리너</h1>
       <div class="sub" id="gen"></div>
     </div>
     <select id="date" aria-label="기준일"></select>
   </header>
   <div id="warn"></div>
+  <div class="tabs" id="tabs" role="tablist"></div>
+  <div class="desc" id="desc"></div>
   <div class="stats" id="stats"></div>
   <div id="list"></div>
   <h2>제외 사유</h2>
@@ -110,7 +123,9 @@ const num = (x) => x == null ? "확인 불가" : Math.round(x).toLocaleString("k
 const pct = (x, d = 1) => x == null ? "확인 불가" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(d)}%`;
 const eok = (x) => {
   if (x == null) return "확인 불가";
-  const v = x / 1e8, s = v > 0 ? "+" : v < 0 ? "-" : "";
+  const v = x / 1e8;
+  if (Math.abs(v) < 0.05) return "0억";
+  const s = v > 0 ? "+" : "-";
   return `${s}${Math.abs(v) < 10 ? Math.abs(v).toFixed(1) : Math.round(Math.abs(v)).toLocaleString("ko-KR")}억`;
 };
 const sign = (x) => x == null ? "" : x > 0 ? "up" : x < 0 ? "down" : "";
@@ -148,13 +163,55 @@ function level(box, label, v) {
   box.append(d);
 }
 
-function card(c) {
+const STRATS = [
+  { key: "surge", name: "거래량 급증", desc: "거래량이 평소의 2.5배 이상 터졌지만 주가는 아직 ±3% 안에 있는 종목",
+    bars: [["거래량", "점수_거래량", 25], ["안정성", "점수_안정성", 20], ["수급", "점수_수급", 20], ["유동성", "점수_유동성", 15], ["기술", "점수_기술", 20]] },
+  { key: "quiet", name: "조용한 매집", desc: "외국인+기관 합산 순매수가 연속되는데 거래량은 평이하고 주가는 횡보 중인 종목",
+    bars: [["연속성", "점수_연속성", 30], ["규모", "점수_규모", 25], ["동반매수", "점수_동반", 15], ["횡보", "점수_횡보", 20], ["기술", "점수_기술", 10]] },
+  { key: "dryup", name: "고갈 후 첫 증가", desc: "거래량이 말라 있고 변동성이 수축한 상태에서 처음으로 거래량이 늘어난 종목",
+    bars: [["거래량 고갈", "점수_고갈", 25], ["변동성 수축", "점수_수축", 25], ["캔들", "점수_캔들", 20], ["수급", "점수_수급", 15], ["기술", "점수_기술", 15]] },
+];
+let CUR = { date: null, strat: "surge" };
+
+function specific(g, key, c) {
+  if (key === "quiet") {
+    kv(g, "합산 순매수 연속", `${c["합산순매수_연속일"]}일`);
+    kv(g, "10일 합산 순매수", eok(c["합산순매수_10일"]), sign(c["합산순매수_10일"]));
+    kv(g, "시총 대비", c["합산순매수_10일_시총비"] == null ? "-" : `${(c["합산순매수_10일_시총비"] * 100).toFixed(2)}%`);
+    kv(g, "외국인 / 기관 10일", `${eok(c["외국인_10일"])} / ${eok(c["기관합계_10일"])}`);
+    kv(g, "20일 박스폭", `${(c["20일_박스폭"] * 100).toFixed(1)}%`);
+    kv(g, "10일 수익률", pct(c["수익률_10일"]));
+    kv(g, "거래량 배수", `${Number(c["거래량배수"]).toFixed(2)}배`);
+    kv(g, "거래대금", `${Math.round(c["거래대금"] / 1e8).toLocaleString("ko-KR")}억`);
+  } else if (key === "dryup") {
+    kv(g, "거래량 배수", `${Number(c["거래량배수"]).toFixed(2)}배`);
+    kv(g, "거래량 고갈 (20일/120일)", c["거래량_20대120"] == null ? "-" : Number(c["거래량_20대120"]).toFixed(2));
+    kv(g, "BB폭 분위 (120일)", c["BB폭_분위"] == null ? "-" : `하위 ${Math.round(c["BB폭_분위"] * 100)}%`);
+    kv(g, "캔들", `${c["양봉여부"] ? "양봉" : "음봉"} · 종가위치 ${c["종가위치_당일range"]}`);
+    kv(g, "외국인 / 기관 당일", `${eok(c["외국인_당일"])} / ${eok(c["기관합계_당일"])}`);
+    kv(g, "5일 / 20일 수익률", `${pct(c["수익률_5일"])} / ${pct(c["수익률_20일"])}`);
+    kv(g, "거래대금", `${Math.round(c["거래대금"] / 1e8).toLocaleString("ko-KR")}억`);
+    kv(g, "MA 배열", c["MA배열"]);
+  } else {
+    kv(g, "거래량 배수", `${Number(c["거래량배수"]).toFixed(2)}배`);
+    kv(g, "거래대금", `${Math.round(c["거래대금"] / 1e8).toLocaleString("ko-KR")}억`);
+    kv(g, "당일 / 20일 평균 거래량", `${num(c["당일거래량"])} / ${num(c["20일평균거래량"])}`);
+    kv(g, "회전율", c["회전율"] == null ? "확인 불가" : `${(c["회전율"] * 100).toFixed(2)}%`);
+    kv(g, "5일 / 20일 수익률", `${pct(c["수익률_5일"])} / ${pct(c["수익률_20일"])}`);
+    kv(g, "52주 고가 대비", c["52주고가대비"] == null ? "-" : `${(c["52주고가대비"] * 100).toFixed(1)}%`);
+    kv(g, "외국인 당일 / 5일", `${eok(c["외국인_당일"])} / ${eok(c["외국인_5일"])}`, sign(c["외국인_5일"]));
+    kv(g, "기관 당일 / 5일", `${eok(c["기관합계_당일"])} / ${eok(c["기관합계_5일"])}`, sign(c["기관합계_5일"]));
+    kv(g, "개인 5일", eok(c["개인_5일"]), sign(c["개인_5일"]));
+    kv(g, "MA 배열 · 종가위치", `${c["MA배열"]} · ${c["종가위치_당일range"]}`);
+  }
+}
+
+function card(c, strat) {
   const k = el("div", "card");
 
   const top = el("div", "row");
   const left = el("div");
-  const tier = el("span", `tier ${tierClass(c["제안등급"])}`, c["제안등급"] || "");
-  left.append(tier);
+  left.append(el("span", `tier ${tierClass(c["제안등급"])}`, c["제안등급"] || ""));
   const nm = el("span", "name", c["종목명"]);
   nm.append(el("span", "code", `${c["종목코드"]} · ${c["시장"]}`));
   left.append(nm);
@@ -169,28 +226,15 @@ function card(c) {
   k.append(top);
 
   const g = el("dl", "grid");
-  kv(g, "거래량 배수", `${Number(c["거래량배수"]).toFixed(2)}배`);
-  kv(g, "거래대금", `${Math.round(c["거래대금"] / 1e8).toLocaleString("ko-KR")}억`);
-  kv(g, "당일 / 20일 평균 거래량", `${num(c["당일거래량"])} / ${num(c["20일평균거래량"])}`);
-  kv(g, "회전율", c["회전율"] == null ? "확인 불가" : `${(c["회전율"] * 100).toFixed(2)}%`);
-  kv(g, "5일 / 20일 수익률", `${pct(c["수익률_5일"])} / ${pct(c["수익률_20일"])}`);
-  kv(g, "52주 고가 대비", c["52주고가대비"] == null ? "-" : `${(c["52주고가대비"] * 100).toFixed(1)}%`);
-  kv(g, "외국인 당일 / 5일", `${eok(c["외국인_당일"])} / ${eok(c["외국인_5일"])}`, sign(c["외국인_5일"]));
-  kv(g, "기관 당일 / 5일", `${eok(c["기관합계_당일"])} / ${eok(c["기관합계_5일"])}`, sign(c["기관합계_5일"]));
-  kv(g, "개인 5일", eok(c["개인_5일"]), sign(c["개인_5일"]));
-  kv(g, "MA 배열 · 종가위치", `${c["MA배열"]} · ${c["종가위치_당일range"]}`);
+  specific(g, strat.key, c);
   k.append(g);
 
   const bars = el("div", "bars");
-  bar(bars, "거래량", c["점수_거래량"], 25);
-  bar(bars, "안정성", c["점수_안정성"], 20);
-  bar(bars, "수급", c["점수_수급"], 20);
-  bar(bars, "유동성", c["점수_유동성"], 15);
-  bar(bars, "기술", c["점수_기술"], 20);
+  for (const [label, field, max] of strat.bars) bar(bars, label, c[field] ?? 0, max);
   k.append(bars);
 
   const det = el("details");
-  det.append(el("summary", null, "지지·저항 레벨과 기관 세부"));
+  det.append(el("summary", null, "지지·저항 레벨과 수급 세부"));
   const lv = el("div", "levels");
   level(lv, "매물대 지지", c["매물대_지지"]);
   level(lv, "매물대 저항", c["매물대_저항"]);
@@ -200,9 +244,11 @@ function card(c) {
   level(lv, "60일 고가", c["60일고가"]);
   det.append(lv);
   const g2 = el("dl", "grid");
+  kv(g2, "외국인 5일", eok(c["외국인_5일"]), sign(c["외국인_5일"]));
+  kv(g2, "기관 5일", eok(c["기관합계_5일"]), sign(c["기관합계_5일"]));
   for (const inv of ["연기금", "투신", "사모", "금융투자"]) kv(g2, `${inv} 5일`, eok(c[`${inv}_5일`]), sign(c[`${inv}_5일`]));
+  kv(g2, "개인 5일", eok(c["개인_5일"]), sign(c["개인_5일"]));
   kv(g2, "저점 상승", c["저점상승여부"] == null ? "-" : c["저점상승여부"] ? "예" : "아니오");
-  kv(g2, "최근 10일 이전 급증일", String(c["최근10일_이전거래량급증일수"] ?? "-"));
   det.append(g2);
   k.append(det);
 
@@ -225,36 +271,72 @@ function stat(box, label, v) {
   box.append(s);
 }
 
-function render(date) {
-  const day = DATA.days.find((d) => d.date === date);
+function dayStrat(day, key) {
+  if (day.strategies) return day.strategies[key];
+  // 구버전 data.json 호환
+  return key === "surge" ? { available: true, candidates: day.candidates || [], excluded_summary: day.excluded_summary || {} }
+    : { available: false, candidates: [], excluded_summary: {} };
+}
+
+function renderTabs(day) {
+  const t = $("tabs"); t.replaceChildren();
+  for (const st of STRATS) {
+    const ds = dayStrat(day, st.key);
+    const b = el("button", "tab", st.name);
+    b.type = "button"; b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", String(st.key === CUR.strat));
+    b.append(el("span", "n", ds.available ? String(ds.candidates.length) : "-"));
+    b.addEventListener("click", () => { CUR.strat = st.key; sync(); render(); });
+    t.append(b);
+  }
+}
+
+function sync() {
+  const q = new URLSearchParams({ d: CUR.date, s: CUR.strat });
+  history.replaceState(null, "", `?${q}`);
+}
+
+function render() {
+  const day = DATA.days.find((d) => d.date === CUR.date);
   const m = day.meta;
+  const st = STRATS.find((x) => x.key === CUR.strat);
+  const ds = dayStrat(day, st.key);
 
   const w = $("warn"); w.replaceChildren();
   if (m["시장_캘린더_경고"]?.length) w.append(el("div", "warn", `⚠️ ${m["시장_캘린더_경고"].join(" · ")} — 이벤트성 거래량일 가능성이 있습니다.`));
 
+  renderTabs(day);
+  $("desc").textContent = st.desc;
+
   const s = $("stats"); s.replaceChildren();
-  const tiers = day.candidates.reduce((a, c) => (a[tierClass(c["제안등급"])]++, a), { t1: 0, t2: 0, t3: 0 });
-  stat(s, "후보 종목", String(day.candidates.length));
-  stat(s, "최우선 관찰", String(tiers.t1));
-  stat(s, "거래량 기준", `${m["설정"]?.min_vol_ratio ?? "-"}배`);
+  const tiers = ds.candidates.reduce((a, c) => (a[tierClass(c["제안등급"])]++, a), { t1: 0, t2: 0, t3: 0 });
+  stat(s, "후보 종목", ds.available ? String(ds.candidates.length) : "-");
+  stat(s, "최우선 관찰", ds.available ? String(tiers.t1) : "-");
+  const total = STRATS.reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
+  stat(s, "전체 전략 합계", String(total));
 
   const l = $("list"); l.replaceChildren();
-  if (!day.candidates.length) {
+  if (!ds.available) {
+    const e = el("div", "card empty");
+    e.append(el("b", null, "이 날짜에는 아직 없던 전략입니다"));
+    e.append(document.createTextNode("전략을 추가한 이후 날짜부터 결과가 쌓입니다."));
+    l.append(e);
+  } else if (!ds.candidates.length) {
     const e = el("div", "card empty");
     e.append(el("b", null, "조건 충족 종목 없음"));
-    e.append(document.createTextNode("거래량이 급증했지만 아직 오르지 않은 종목이 이날은 없었습니다."));
+    e.append(document.createTextNode("이날은 이 전략의 조건을 모두 만족한 종목이 없었습니다."));
     l.append(e);
   } else {
-    for (const c of day.candidates) l.append(card(c));
+    for (const c of ds.candidates) l.append(card(c, st));
   }
 
   const x = $("excl"); x.replaceChildren();
-  const ents = Object.entries(day.excluded_summary || {});
-  if (!ents.length) x.append(el("span", "chip", "없음"));
+  const ents = Object.entries(ds.excluded_summary || {});
+  if (!ents.length) x.append(el("span", "chip", ds.available ? "없음" : "-"));
   for (const [k, v] of ents) x.append(el("span", "chip", `${k} ${v}건`));
 
   const f = $("foot"); f.replaceChildren();
-  f.append(el("div", null, `기준일 ${fmtD(date)} · 생성 ${(m["생성시각"] || "-").replace("T", " ")}`));
+  f.append(el("div", null, `기준일 ${fmtD(CUR.date)} · 생성 ${(m["생성시각"] || "-").replace("T", " ")}`));
   f.append(el("div", null, `출처: ${Object.values(m["출처"] || {}).join(" / ")}`));
   f.append(el("div", null, "공개 데이터 기반 스크리닝 결과이며 투자 권유가 아닙니다."));
 }
@@ -266,17 +348,17 @@ fetch("data.json", { cache: "no-store" })
     $("gen").textContent = `업데이트 ${d.generated} · ${d.days.length}거래일 보관`;
     const sel = $("date");
     for (const day of d.days) {
-      const o = el("option", null, `${fmtD(day.date)} · ${day.candidates.length}종목`);
+      const n = STRATS.reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
+      const o = el("option", null, `${fmtD(day.date)} · ${n}종목`);
       o.value = day.date; sel.append(o);
     }
-    const want = new URLSearchParams(location.search).get("d");
-    const first = d.days.some((x) => x.date === want) ? want : d.days[0]?.date;
-    if (!first) { $("list").append(el("div", "card empty", "아직 결과가 없습니다.")); return; }
-    sel.value = first; render(first);
-    sel.addEventListener("change", () => {
-      render(sel.value);
-      history.replaceState(null, "", `?d=${sel.value}`);
-    });
+    const q = new URLSearchParams(location.search);
+    const want = q.get("d");
+    CUR.date = d.days.some((x) => x.date === want) ? want : d.days[0]?.date;
+    if (STRATS.some((x) => x.key === q.get("s"))) CUR.strat = q.get("s");
+    if (!CUR.date) { $("list").append(el("div", "card empty", "아직 결과가 없습니다.")); return; }
+    sel.value = CUR.date; render();
+    sel.addEventListener("change", () => { CUR.date = sel.value; sync(); render(); });
   })
   .catch((e) => { $("list").append(el("div", "card empty", `데이터를 불러오지 못했습니다 (${e.message}).`)); });
 </script>

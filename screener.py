@@ -47,6 +47,19 @@ class Config:
     investors: tuple = ("외국인", "기관합계", "개인", "연기금", "투신", "사모", "금융투자")
     dart_lookback_days: int = 14
     request_sleep: float = 0.3                   # KRX/네이버 과호출 방지
+    # 전략 B: 조용한 매집
+    q_min_value: int = 3_000_000_000             # 거래대금 30억 이상
+    q_min_streak: int = 5                        # 외국인+기관 합산 순매수 연속일
+    q_min_flow_ratio: float = 0.002              # 10일 누적 순매수 / 시총 0.2% 이상
+    q_max_box: float = 0.15                      # 20일 박스폭 15% 이하
+    q_max_ret_10d: float = 0.05                  # 10일 수익률 ±5% 이내
+    # 전략 C: 거래량 고갈 후 첫 증가
+    d_min_value: int = 3_000_000_000             # 거래대금 30억 이상
+    d_chg_lower: float = -2.0
+    d_chg_upper: float = 4.0
+    d_min_ratio: float = 1.5                     # 당일 거래량배수 1.5 ~ min_vol_ratio 미만
+    d_max_dry: float = 0.6                       # 직전20일/직전120일 평균 거래량 ≤ 0.6
+    d_max_bb_pct: float = 0.2                    # 전일 BB폭이 120일 중 하위 20%
 
 
 DART_RISK_KEYWORDS = {
@@ -266,6 +279,119 @@ def suggest_tier(row: dict) -> str:
 
 
 # ─────────────────────────────────────────────────────────────
+# 전략 B: 조용한 매집 / 전략 C: 거래량 고갈 후 첫 증가
+# ─────────────────────────────────────────────────────────────
+def extra_metrics(h: pd.DataFrame) -> dict:
+    """전략 B·C 용 추가 지표 (이력 140일 이상일 때만 의미 있음)"""
+    c, v = h["종가"], h["거래량"]
+    out: dict = {"시가_당일": int(h["시가"].iloc[-1]),
+                 "양봉여부": bool(c.iloc[-1] > h["시가"].iloc[-1]),
+                 "수익률_10일": round(float(c.iloc[-1]) / float(c.iloc[-11]) - 1, 4)}
+    if len(h) < 140:
+        out.update({"거래량_20대120": None, "BB폭": None, "BB폭_분위": None, "직전10일_1.5배일수": None})
+        return out
+    avg20_prev = float(v.iloc[-21:-1].mean())
+    avg120_prev = float(v.iloc[-121:-1].mean())
+    ma = c.rolling(20).mean()
+    sd = c.rolling(20).std()
+    bbw = (4 * sd / ma)                                      # (상단-하단)/중심
+    hist_bbw = bbw.iloc[-121:-1].dropna()
+    # 직전 10일 각각의 거래량 / 그 날 기준 직전 20일 평균
+    prior = [float(v.iloc[i]) / float(v.iloc[i - 20:i].mean()) for i in range(len(v) - 11, len(v) - 1)]
+    out.update({
+        "거래량_20대120": round(avg20_prev / avg120_prev, 3) if avg120_prev > 0 else None,
+        "BB폭": round(float(bbw.iloc[-2]), 4),               # 급증 전날 기준 수축 상태
+        "BB폭_분위": round(float((hist_bbw < bbw.iloc[-2]).mean()), 3) if len(hist_bbw) else None,
+        "직전10일_1.5배일수": int(sum(p >= 1.5 for p in prior)),
+    })
+    return out
+
+
+def common_reject(m: dict, cfg: Config) -> str | None:
+    if m["수익률_20일"] > cfg.max_ret_20d:
+        return "20일 상승 과다"
+    if m["최근5일_최대일간상승"] >= cfg.spike_5d:
+        return "5일 내 급등일"
+    if m["최근20일_최대일간상승"] >= cfg.theme_spike_20d:
+        return "테마성 급등"
+    if m["당일고가경신여부"] or m["52주고가대비"] >= cfg.near_52w_high:
+        return "52주 신고가 근접"
+    return None
+
+
+def quiet_reject(r: dict, cfg: Config) -> str | None:
+    if r["거래대금"] < cfg.q_min_value:
+        return "거래대금 부족"
+    if r["거래량배수"] >= cfg.min_vol_ratio:
+        return "이미 거래량 급증(급증 전략 대상)"
+    if r.get("합산순매수_연속일") is None:
+        return "수급 확인 불가"
+    if r["합산순매수_연속일"] < cfg.q_min_streak:
+        return "연속 순매수 부족"
+    if (r.get("합산순매수_10일_시총비") or 0) < cfg.q_min_flow_ratio:
+        return "누적 순매수 규모 부족"
+    if r["20일_박스폭"] > cfg.q_max_box:
+        return "횡보 아님(박스폭 초과)"
+    if abs(r["수익률_10일"]) > cfg.q_max_ret_10d:
+        return "10일 변동 과다"
+    return common_reject(r, cfg)
+
+
+def dryup_reject(r: dict, cfg: Config) -> str | None:
+    if r["거래대금"] < cfg.d_min_value:
+        return "거래대금 부족"
+    if r.get("거래량_20대120") is None:
+        return "이력 부족"
+    if not (cfg.d_chg_lower < r["등락률"] < cfg.d_chg_upper):
+        return "등락률 범위 밖"
+    if not (cfg.d_min_ratio <= r["거래량배수"] < cfg.min_vol_ratio):
+        return "거래량 증가 범위 밖"
+    if r["거래량_20대120"] > cfg.d_max_dry:
+        return "거래량 고갈 아님"
+    if r["BB폭_분위"] is None or r["BB폭_분위"] > cfg.d_max_bb_pct:
+        return "변동성 수축 아님"
+    if r["직전10일_1.5배일수"] > 0:
+        return "첫 증가 아님"
+    if r["수익률_5일"] > cfg.max_ret_5d:
+        return "5일 상승 과다"
+    return common_reject(r, cfg)
+
+
+def score_quiet(r: dict) -> dict:
+    s = r["합산순매수_연속일"]
+    streak = 30 if s >= 10 else 22 if s >= 7 else 15
+    fr = r["합산순매수_10일_시총비"]
+    size = 25 if fr >= 0.01 else 18 if fr >= 0.005 else 10
+    both = 15 if (r.get("외국인_10일") or 0) > 0 and (r.get("기관합계_10일") or 0) > 0 else 5
+    w = r["20일_박스폭"]
+    box = 20 if w <= 0.08 else 14 if w <= 0.12 else 8
+    tech = (5 if r["종가"] >= r["MA20"] else 0) + (5 if r["저점상승여부"] else 0)
+    return {"점수_연속성": streak, "점수_규모": size, "점수_동반": both, "점수_횡보": box, "점수_기술": tech,
+            "총점": streak + size + both + box + tech}
+
+
+def score_dryup(r: dict) -> dict:
+    dr = r["거래량_20대120"]
+    dry = 25 if dr <= 0.4 else 18 if dr <= 0.5 else 10
+    bp = r["BB폭_분위"]
+    sq = 25 if bp <= 0.05 else 18 if bp <= 0.10 else 10
+    candle = (10 if r["양봉여부"] else 0) + (10 if r["종가위치_당일range"] >= 0.5 else 0)
+    flow = (7 if (r.get("외국인_당일") or 0) > 0 else 0) + (8 if (r.get("기관합계_당일") or 0) > 0 else 0)
+    tech = (5 if r["종가"] >= r["MA20"] else 0) + (5 if r["저점상승여부"] else 0) \
+        + (5 if r["60일고가까지"] >= 0.10 else 0)
+    return {"점수_고갈": dry, "점수_수축": sq, "점수_캔들": candle, "점수_수급": flow, "점수_기술": tech,
+            "총점": dry + sq + candle + flow + tech}
+
+
+def tier_simple(r: dict) -> str:
+    risky = isinstance(r.get("공시_리스크"), str) and any(
+        k in r["공시_리스크"] for k in ("희석/오버행", "거래소 경고/상폐위험"))
+    if risky:
+        return "제외 검토(공시 리스크)"
+    return "최우선 관찰" if r["총점"] >= 70 else "추가 관찰"
+
+
+# ─────────────────────────────────────────────────────────────
 # 파이프라인
 # ─────────────────────────────────────────────────────────────
 def is_common_stock(ticker: str, name: str, cfg: Config) -> bool:
@@ -274,17 +400,45 @@ def is_common_stock(ticker: str, name: str, cfg: Config) -> bool:
     return not any(k in name for k in cfg.exclude_name_keywords)
 
 
+def daily_flows(md: MarketData, days: list[str], investors: tuple) -> dict[str, pd.DataFrame]:
+    """투자자별 [종목 x 날짜] 일별 순매수거래대금"""
+    out = {}
+    for inv in investors:
+        cols = {}
+        for dd in days:
+            parts = []
+            for mkt in ("KOSPI", "KOSDAQ"):
+                try:
+                    parts.append(md.net_purchase(dd, dd, mkt, inv)["순매수거래대금"])
+                except Exception as e:  # noqa: BLE001
+                    print(f"  일별 수급 실패 {dd}/{mkt}/{inv}: {e}", file=sys.stderr)
+            cols[dd] = pd.concat(parts) if parts else pd.Series(dtype="int64")
+        out[inv] = pd.DataFrame(cols)
+    return out
+
+
+def streak_from_end(row: pd.Series) -> int:
+    n = 0
+    for x in row.iloc[::-1]:
+        if pd.notna(x) and x > 0:
+            n += 1
+        else:
+            break
+    return n
+
+
 def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -> None:
     base = datetime.strptime(d, "%Y%m%d").date()
-    excluded: list[dict] = []
+    excluded: list[dict] = []                       # 전략 A 상세 제외 사유
+    rej_b: dict[str, int] = {}
+    rej_c: dict[str, int] = {}
 
-    # 1) 기준일 전종목 스냅샷 + 1차 필터
+    # 1) 기준일 전종목 스냅샷
     frames = []
     for mkt in ("KOSPI", "KOSDAQ"):
         snap = md.snapshot(d, mkt)
         if snap.empty:
             raise SystemExit(f"{d} {mkt} 데이터 없음 — 휴장일이거나 장 마감 전입니다.")
-        print(f"  {mkt} 시세 컬럼: {list(snap.columns)}", file=sys.stderr)
         need = [c for c in ("시가총액", "상장주식수") if c not in snap.columns]
         if need:
             cap = md.market_cap(d, mkt)
@@ -294,97 +448,155 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     snap = pd.concat(frames)
     snap.index.name = "종목코드"
     snap["종목명"] = [md.name(t) for t in snap.index]
+    universe = snap[(snap["거래량"] > 0) & (snap["시가"] > 0) & pd.Series(
+        [is_common_stock(t, n, cfg) for t, n in zip(snap.index, snap["종목명"])], index=snap.index)]
 
-    mask = (
-        (snap["거래대금"] >= cfg.min_trading_value)
-        & (snap["등락률"] > cfg.chg_lower) & (snap["등락률"] < cfg.chg_upper)
-        & (snap["거래량"] > 0) & (snap["시가"] > 0)                     # 거래정지 제외
-        & pd.Series([is_common_stock(t, n, cfg) for t, n in zip(snap.index, snap["종목명"])], index=snap.index)
-    )
-    pre = snap[mask]
-    print(f"[1] 전종목 {len(snap)} → 1차 필터 {len(pre)}", file=sys.stderr)
+    pre_a = universe[(universe["거래대금"] >= cfg.min_trading_value)
+                     & (universe["등락률"] > cfg.chg_lower) & (universe["등락률"] < cfg.chg_upper)]
+    pre_c = universe[(universe["거래대금"] >= cfg.d_min_value)
+                     & (universe["등락률"] > cfg.d_chg_lower) & (universe["등락률"] < cfg.d_chg_upper)]
 
-    # 2) 종목별 수정주가 이력으로 정량 필터
+    # 2) 거래일 목록 + 전략 B 1차 필터 (일별 외국인·기관 순매수)
     start = (base - timedelta(days=420)).strftime("%Y%m%d")
-    passed: list[dict] = []
-    for t, s in pre.iterrows():
+    ref = md.history(start, d, "005930")
+    tdays = [x.strftime("%Y%m%d") for x in ref.index]
+    if not tdays or tdays[-1] != d:
+        raise SystemExit(f"{d} 거래일 아님")
+    last10 = tdays[-10:]
+    flows = daily_flows(md, last10, ("외국인", "기관합계"))
+    comb = flows["외국인"].add(flows["기관합계"], fill_value=0)
+    streak = comb.apply(streak_from_end, axis=1)
+    sum10 = comb.sum(axis=1)
+    cap_s = universe["시가총액"].astype(float)
+    flow_ratio = (sum10.reindex(universe.index) / cap_s).fillna(0)
+    pre_b = universe[(universe["거래대금"] >= cfg.q_min_value)
+                     & (streak.reindex(universe.index).fillna(0) >= cfg.q_min_streak)
+                     & (flow_ratio >= cfg.q_min_flow_ratio)]
+    print(f"[1] 전종목 {len(snap)} → A {len(pre_a)} / B {len(pre_b)} / C {len(pre_c)}", file=sys.stderr)
+
+    # 3) 이력 조회 (합집합 1회)
+    targets = pre_a.index.union(pre_b.index).union(pre_c.index)
+    rows: dict[str, dict] = {}
+    for t in targets:
+        s = universe.loc[t]
         h = md.history(start, d, t)
-        if h.empty or h.index[-1].date() != base:
-            excluded.append({"종목코드": t, "종목명": s["종목명"], "사유": "기준일 시세 없음(거래정지 등)"})
-            continue
-        if len(h) < cfg.min_history:
-            excluded.append({"종목코드": t, "종목명": s["종목명"], "사유": f"이력 {len(h)}일 < {cfg.min_history}(신규상장)"})
+        if h.empty or h.index[-1].date() != base or len(h) < cfg.min_history:
+            if t in pre_a.index:
+                why = "기준일 시세 없음(거래정지 등)" if h.empty or h.index[-1].date() != base \
+                    else f"이력 {len(h)}일 < {cfg.min_history}(신규상장)"
+                excluded.append({"종목코드": t, "종목명": s["종목명"], "사유": why})
+            for k, pre, rej in (("B", pre_b, rej_b), ("C", pre_c, rej_c)):
+                if t in pre.index:
+                    rej["이력 부족"] = rej.get("이력 부족", 0) + 1
             continue
         m = compute_metrics(h, cfg)
-        reason = exclusion_reason(m, cfg)
-        if reason:
-            excluded.append({"종목코드": t, "종목명": s["종목명"], "사유": reason})
-            continue
         row = {"종목코드": t, "종목명": s["종목명"], "시장": s["시장"], "종가": int(s["종가"]),
                "등락률": round(float(s["등락률"]), 2), "거래대금": int(s["거래대금"]),
                "시가총액": s.get("시가총액"),
                "회전율": round(s["거래대금"] / s["시가총액"], 4) if s.get("시가총액") else None,
-               **m}
+               **m, **extra_metrics(h)}
         if abs(m["당일거래량"] - s["거래량"]) / max(s["거래량"], 1) > 0.01:
             row["데이터경고"] = f"거래량 소스 불일치 KRX={int(s['거래량'])} 네이버={m['당일거래량']}"
-        passed.append(row)
-    print(f"[2] 정량 필터 통과 {len(passed)}", file=sys.stderr)
+        if t in comb.index:
+            row["합산순매수_연속일"] = int(streak.get(t, 0))
+            row["합산순매수_10일"] = int(sum10.get(t, 0))
+            row["합산순매수_10일_시총비"] = round(float(flow_ratio.get(t, 0)), 5)
+            row["외국인_10일"] = int(flows["외국인"].loc[t].sum()) if t in flows["외국인"].index else None
+            row["기관합계_10일"] = int(flows["기관합계"].loc[t].sum()) if t in flows["기관합계"].index else None
+        rows[t] = row
 
-    if not passed:
-        _write(out_dir, d, cfg, [], excluded, calendar_flags(base))
-        print("조건 충족 종목 없음.", file=sys.stderr)
-        return
+    passed_a, passed_b, passed_c = [], [], []
+    for t, r in rows.items():
+        if t in pre_a.index:
+            reason = exclusion_reason(r, cfg)
+            if reason:
+                excluded.append({"종목코드": t, "종목명": r["종목명"], "사유": reason})
+            else:
+                passed_a.append(t)
+        if t in pre_b.index:
+            why = quiet_reject(r, cfg)
+            if why:
+                rej_b[why] = rej_b.get(why, 0) + 1
+            else:
+                passed_b.append(t)
+        if t in pre_c.index:
+            why = dryup_reject(r, cfg)
+            if why:
+                rej_c[why] = rej_c.get(why, 0) + 1
+            else:
+                passed_c.append(t)
+    print(f"[2] 통과 A {len(passed_a)} / B {len(passed_b)} / C {len(passed_c)}", file=sys.stderr)
 
-    # 3) 수급 (당일 / 최근 5거래일 누적, 순매수거래대금)
-    hist_idx = md.history(start, d, passed[0]["종목코드"]).index
-    d5_start = hist_idx[-5].strftime("%Y%m%d")
-    codes = {r["종목코드"] for r in passed}
-    flow: dict[str, dict] = {c: {} for c in codes}
-    for mkt in ("KOSPI", "KOSDAQ"):
-        for inv in cfg.investors:
-            for label, f in (("당일", d), ("5일", d5_start)):
-                try:
-                    df = md.net_purchase(f, d, mkt, inv)
-                except Exception as e:  # noqa: BLE001
-                    print(f"  수급 조회 실패 {mkt}/{inv}/{label}: {e}", file=sys.stderr)
-                    continue
-                for c in codes & set(df.index):
-                    flow[c][f"{inv}_{label}"] = int(df.at[c, "순매수거래대금"])
-    for r in passed:
-        for inv in cfg.investors:
-            for label in ("당일", "5일"):
-                r[f"{inv}_{label}"] = flow[r["종목코드"]].get(f"{inv}_{label}")  # 없으면 None=확인 불가
+    # 4) 수급·공시 (후보 합집합)
+    cand = set(passed_a) | set(passed_b) | set(passed_c)
+    if cand:
+        d5_start = tdays[-5]
+        flow: dict[str, dict] = {c: {} for c in cand}
+        for mkt in ("KOSPI", "KOSDAQ"):
+            for inv in cfg.investors:
+                for label, f in (("당일", d), ("5일", d5_start)):
+                    try:
+                        df = md.net_purchase(f, d, mkt, inv)
+                    except Exception as e:  # noqa: BLE001
+                        print(f"  수급 조회 실패 {mkt}/{inv}/{label}: {e}", file=sys.stderr)
+                        continue
+                    for c in cand & set(df.index):
+                        flow[c][f"{inv}_{label}"] = int(df.at[c, "순매수거래대금"])
+        bgn = (base - timedelta(days=cfg.dart_lookback_days)).strftime("%Y%m%d")
+        for t in cand:
+            r = rows[t]
+            for inv in cfg.investors:
+                for label in ("당일", "5일"):
+                    r[f"{inv}_{label}"] = flow[t].get(f"{inv}_{label}")
+            if dart is None:
+                r["공시_리스크"], r["공시_목록"] = "확인 불가(DART 키 없음)", ""
+                continue
+            try:
+                items = dart.disclosures(t, bgn, d)
+            except Exception as e:  # noqa: BLE001
+                r["공시_리스크"], r["공시_목록"] = f"확인 불가({e})", ""
+                continue
+            hits = {cat for it in items for cat, kws in DART_RISK_KEYWORDS.items()
+                    if any(k in it["report_nm"] for k in kws)}
+            r["공시_리스크"] = ", ".join(sorted(hits))
+            r["공시_목록"] = " | ".join(f"{it['rcept_dt']} {it['report_nm'].strip()}" for it in items[:10])
 
-    # 4) 공시 이벤트 (선택)
-    bgn = (base - timedelta(days=cfg.dart_lookback_days)).strftime("%Y%m%d")
-    for r in passed:
-        if dart is None:
-            r["공시_리스크"], r["공시_목록"] = "확인 불가(DART 키 없음)", ""
-            continue
-        try:
-            items = dart.disclosures(r["종목코드"], bgn, d)
-        except Exception as e:  # noqa: BLE001
-            r["공시_리스크"], r["공시_목록"] = f"확인 불가({e})", ""
-            continue
-        hits = {cat for it in items for cat, kws in DART_RISK_KEYWORDS.items()
-                if any(k in it["report_nm"] for k in kws)}
-        r["공시_리스크"] = ", ".join(sorted(hits))
-        r["공시_목록"] = " | ".join(f"{it['rcept_dt']} {it['report_nm'].strip()}" for it in items[:10])
+    # 5) 전략별 점수
+    def build(codes, scorer, tierer):
+        out = []
+        for t in codes:
+            r = dict(rows[t])
+            r.update(scorer(r))
+            r["제안등급"] = tierer(r)
+            out.append(r)
+        return sorted(out, key=lambda x: x["총점"], reverse=True)
 
-    # 5) 점수 + 제안 등급
-    for r in passed:
-        r.update(score(r, r))
-        r["제안등급"] = suggest_tier(r)
-    passed.sort(key=lambda x: x["총점"], reverse=True)
+    res_a = build(passed_a, lambda r: score(r, r), suggest_tier)
+    res_b = build(passed_b, score_quiet, tier_simple)
+    res_c = build(passed_c, score_dryup, tier_simple)
 
-    _write(out_dir, d, cfg, passed, excluded, calendar_flags(base))
+    _write(out_dir, d, cfg, res_a, excluded, calendar_flags(base),
+           {"quiet": (res_b, rej_b), "dryup": (res_c, rej_c)})
     print(f"[완료] {out_dir}", file=sys.stderr)
 
 
-def _write(out_dir: Path, d: str, cfg: Config, passed, excluded, cal_flags) -> None:
+STRATEGIES = {
+    "surge": {"이름": "거래량 급증", "설명": "거래량이 평소의 2.5배 이상 터졌지만 주가는 아직 ±3% 안에 있는 종목",
+              "파일": "candidates.csv"},
+    "quiet": {"이름": "조용한 매집", "설명": "외국인+기관 합산 순매수가 연속되는데 거래량은 평이하고 주가는 횡보 중인 종목",
+              "파일": "candidates_quiet.csv"},
+    "dryup": {"이름": "거래량 고갈 후 첫 증가", "설명": "거래량이 말라 있고 변동성이 수축한 상태에서 처음으로 거래량이 늘어난 종목",
+              "파일": "candidates_dryup.csv"},
+}
+
+
+def _write(out_dir: Path, d: str, cfg: Config, passed, excluded, cal_flags, others: dict | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
+    others = others or {"quiet": ([], {}), "dryup": ([], {})}
     pd.DataFrame(passed).to_csv(out_dir / "candidates.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(excluded).to_csv(out_dir / "excluded.csv", index=False, encoding="utf-8-sig")
+    for key, (res, _) in others.items():
+        pd.DataFrame(res).to_csv(out_dir / STRATEGIES[key]["파일"], index=False, encoding="utf-8-sig")
     meta = {
         "기준일": d,
         "생성시각": datetime.now().isoformat(timespec="seconds"),
@@ -400,7 +612,14 @@ def _write(out_dir: Path, d: str, cfg: Config, passed, excluded, cal_flags) -> N
             "회전율": "기준일 거래대금 / 시가총액",
             "수급": "순매수거래대금(원), 5일 = 기준일 포함 최근 5거래일 누적",
             "매물대": "최근 60일 (고+저+종)/3 가격대 20구간 거래량 상위 5개 노드 중 현재가 최근접",
+            "합산순매수_연속일": "외국인+기관합계 일별 순매수거래대금 합이 양수인 날이 기준일부터 거꾸로 연속된 일수 (최대 10)",
+            "합산순매수_10일_시총비": "최근 10거래일 외국인+기관 순매수 합 / 시가총액",
+            "거래량_20대120": "직전 20일 평균 거래량 / 직전 120일 평균 거래량 (당일 제외)",
+            "BB폭_분위": "전일 볼린저밴드(20,2σ) 폭이 직전 120일 중 하위 몇 % 인지 (0=최저)",
         },
+        "전략": {k: {**v, "후보": len(passed) if k == "surge" else len(others[k][0]),
+                     "제외요약": None if k == "surge" else dict(sorted(others[k][1].items(), key=lambda x: -x[1]))}
+               for k, v in STRATEGIES.items()},
         "설정": asdict(cfg),
         "시장_캘린더_경고": cal_flags,
         "건수": {"후보": len(passed), "제외(이력 단계)": len(excluded)},
