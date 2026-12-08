@@ -412,18 +412,22 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", help="기준일 YYYYMMDD (기본: 최근 영업일)")
     ap.add_argument("--out", default="out")
+    ap.add_argument("--vol-ratio", type=float, help="거래량배수 기준 override (테스트용, 결과 폴더에 -test 접미사)")
     args = ap.parse_args()
 
     if not (os.getenv("KRX_ID") and os.getenv("KRX_PW")):
         raise SystemExit("KRX_ID / KRX_PW 환경변수를 설정하세요 (pykrx 1.2.10+ 필요).")
 
     cfg = Config()
+    suffix = ""
+    if args.vol_ratio:
+        cfg.min_vol_ratio, suffix = args.vol_ratio, "-test"
     md = MarketData(cfg.request_sleep)
     d = args.date or md.nearest_business_day(datetime.now().strftime("%Y%m%d"))
     if not args.date and datetime.now().strftime("%Y%m%d") == d and datetime.now().hour < 18:
         print("경고: 당일 18시 이전 실행 — 투자자별 수급은 잠정치일 수 있습니다.", file=sys.stderr)
     dart = Dart(os.environ["DART_API_KEY"]) if os.getenv("DART_API_KEY") else None
-    run(d, Path(args.out) / d, cfg, md, dart)
+    run(d, Path(args.out) / f"{d}{suffix}", cfg, md, dart)
 
 
 if __name__ == "__main__":

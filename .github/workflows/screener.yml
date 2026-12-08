@@ -8,6 +8,9 @@ on:
       date:
         description: "기준일 YYYYMMDD (비우면 최근 영업일)"
         required: false
+      vol_ratio:
+        description: "테스트용 거래량배수 기준 (비우면 3.0, 결과는 <날짜>-test 로 저장)"
+        required: false
 
 permissions:
   contents: write            # 결과를 results/ 에 커밋해 이력 보관
@@ -41,6 +44,7 @@ jobs:
           set -o pipefail
           ARGS=""
           [ -n "${{ inputs.date }}" ] && ARGS="--date ${{ inputs.date }}"
+          [ -n "${{ inputs.vol_ratio }}" ] && ARGS="$ARGS --vol-ratio ${{ inputs.vol_ratio }}"
           # pykrx 가 출력하는 로그인 ID 를 로그에서 제거 (pipefail 로 python 실패는 그대로 전파)
           python screener.py $ARGS 2>&1 | sed '/로그인 ID/d'
 
