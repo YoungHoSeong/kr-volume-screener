@@ -166,6 +166,10 @@ def main():
     print(md)
     if a.telegram:
         send_telegram(telegram_text(meta, cands))
+        ai = d / "ai_telegram.txt"
+        if ai.exists() and ai.read_text(encoding="utf-8").strip():
+            send_telegram(f"🤖 AI 브리핑 {meta['기준일']}\n\n" + ai.read_text(encoding="utf-8")[:3500]
+                          + f"\n\n전문: {PAGE_URL}?d={meta['기준일']}&s=ai")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,169 @@
+"""
+스크리너 결과 → Claude AI 브리핑 (웹 검색으로 최근 뉴스·공시 확인)
+
+    ANTHROPIC_API_KEY=... python ai_brief.py out/20261208
+
+출력: <dir>/ai_brief.md (대시보드 전문), <dir>/ai_telegram.txt (텔레그램 요약)
+키가 없거나 API 오류가 나면 아무것도 만들지 않고 종료코드 0 으로 끝난다 (스크리너 파이프라인을 막지 않음).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+API_URL = "https://api.anthropic.com/v1/messages"
+MODEL = os.getenv("AI_MODEL", "claude-sonnet-5-5")
+MAX_SEARCHES = int(os.getenv("AI_MAX_SEARCHES", "8"))
+SPLIT = "===TELEGRAM==="
+
+STRATS = [("pullback", "눌림목", "candidates_pullback.csv"), ("surge", "거래량 급증", "candidates.csv"),
+          ("quiet", "조용한 매집", "candidates_quiet.csv"), ("dryup", "거래량 고갈 후 첫 증가", "candidates_dryup.csv"),
+          ("reversal", "추세 전환", "candidates_reversal.csv")]
+
+FIELDS = ["종목명", "종목코드", "시장", "업종", "종가", "등락률", "총점", "제안등급", "거래대금", "거래량배수",
+          "수익률_5일", "수익률_20일", "수익률_60일", "52주고가대비", "20일고점대비", "MA배열", "MA20대비", "MA60대비",
+          "MA120대비", "거래량_5대20", "외국인_당일", "기관합계_당일", "외국인_5일", "기관합계_5일", "연기금_5일",
+          "개인_5일", "합산순매수_연속일", "진입참고", "무효화", "1차저항", "손절폭_현재가", "저항까지_현재가",
+          "손익비_현재가", "손익비_진입참고", "공시_리스크", "공시_목록", "데이터경고"]
+
+SYSTEM = """너는 국내 주식 퀀트 애널리스트다. 사용자가 매일 받아보는 스크리닝 브리핑을 쓴다.
+
+절대 규칙
+1. 수치는 입력 JSON 에 있는 값만 쓴다. 없는 값을 추정해서 쓰지 않는다. 계산이 필요하면 입력값으로만 한다.
+2. 매수·매도를 권하지 않는다. "사라/팔아라/목표가" 같은 표현 금지. 대신 '관찰 우선순위'와 '확인할 조건'으로 쓴다.
+3. 입력의 backtest_verdicts 를 반드시 반영한다. 검증 미통과 전략에서 나온 종목은 종목명 옆에 [검증 미통과 전략] 이라고 표시하고 비중을 낮춰 다룬다.
+4. 웹 검색은 후보 종목의 최근 2주 뉴스·공시, 그리고 시장 맥락 확인에만 쓴다. 검색으로 확인한 사실은 문장 끝에 (출처명, 날짜) 를 붙인다. 확인 못 하면 '확인 불가'라고 쓴다.
+5. 거래량 급증 원인이 증자·CB 전환·블록딜·지수 리밸런싱·만기 같은 이벤트로 확인되면 반드시 경고한다.
+6. 레벨(진입참고·무효화·1차저항)은 입력값을 그대로 인용하고 '규칙 기반 참고치'라고 밝힌다.
+7. 한국어, 간결하게. 전문은 900자~1800자 사이.
+
+출력 형식 (정확히 지킬 것)
+## 한 줄 요약
+## 시장·업종 맥락
+## 관찰 종목
+(종목마다: ### 종목명 (코드) — 전략, 점수 / 핵심 근거 2~3줄 / 뉴스·공시 확인 결과 / 확인할 조건: 무엇이 나오면 유효, 어디를 이탈하면 무효)
+## 주의할 점
+## 내일 확인할 것
+
+그 다음 줄에 정확히 ===TELEGRAM=== 을 쓰고, 그 아래에 텔레그램용 요약을 600자 이내 평문으로 쓴다 (마크다운 기호 없이, 종목당 1~2줄).
+
+마지막 문장: "규칙 기반 스크리닝과 AI 요약이며 투자 권유가 아닙니다."
+"""
+
+
+def nz(x):
+    return None if x is None or (isinstance(x, float) and pd.isna(x)) else x
+
+
+def read(p: Path) -> pd.DataFrame:
+    return pd.read_csv(p, dtype={"종목코드": str}) if p.exists() and p.stat().st_size > 5 else pd.DataFrame()
+
+
+def build_context(d: Path) -> dict:
+    meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+    verdicts, passed = {}, []
+    sig, summ = Path("results/backtest/signals.csv"), Path("results/backtest/summary.json")
+    if summ.exists():
+        try:
+            import build_site
+            v, _, passed = build_site.verdicts(sig, json.loads(summ.read_text(encoding="utf-8")))
+            verdicts = v
+        except Exception as e:  # noqa: BLE001
+            print(f"판정 로드 실패: {e!r}", file=sys.stderr)
+    cands = {}
+    for key, name, f in STRATS:
+        df = read(d / f)
+        if df.empty:
+            cands[key] = {"이름": name, "후보": []}
+            continue
+        cols = [c for c in FIELDS if c in df.columns]
+        rows = [{k: nz(v) for k, v in r.items()} for r in df[cols].head(6).to_dict("records")]
+        cands[key] = {"이름": name, "후보수": len(df), "후보": rows}
+    sec = read(d / "sectors.csv")
+    sectors = []
+    if not sec.empty:
+        cols = [c for c in ["업종", "시장", "상태", "수익률_5일", "수익률_20일", "시장대비_20일", "52주고가대비"] if c in sec]
+        sectors = [{k: nz(v) for k, v in r.items()} for r in sec[cols].to_dict("records")]
+    return {
+        "기준일": meta["기준일"],
+        "시장_캘린더_경고": meta.get("시장_캘린더_경고", []),
+        "backtest_verdicts": verdicts,
+        "검증_통과_전략": passed,
+        "전략별_후보": cands,
+        "업종": sectors,
+        "지표_정의": meta.get("정의", {}),
+    }
+
+
+def call_claude(payload: dict) -> dict:
+    import requests
+    r = requests.post(API_URL, json=payload, timeout=300, headers={
+        "x-api-key": os.environ["ANTHROPIC_API_KEY"],
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    })
+    if r.status_code >= 400:
+        raise RuntimeError(f"API {r.status_code}: {r.text[:500]}")
+    return r.json()
+
+
+def run_brief(ctx: dict, caller=call_claude) -> tuple[str, str, list[dict]]:
+    user = ("아래는 오늘 스크리너 결과 JSON 이다. 규칙과 형식대로 브리핑을 써라. "
+            "검증 통과 전략 후보를 먼저, 그다음 나머지 전략 후보 중 눈여겨볼 것만 다뤄라. 후보가 없으면 업종 맥락 위주로 짧게.\n\n"
+            + json.dumps(ctx, ensure_ascii=False, default=str))
+    messages = [{"role": "user", "content": user}]
+    tools = [{"type": "web_search_20250305", "name": "web_search", "max_uses": MAX_SEARCHES,
+              "user_location": {"type": "approximate", "country": "KR", "timezone": "Asia/Seoul"}}]
+    texts, sources = [], {}
+    for _ in range(4):                                   # pause_turn 이어받기
+        resp = caller({"model": MODEL, "max_tokens": 4000, "system": SYSTEM, "messages": messages, "tools": tools})
+        for b in resp.get("content", []):
+            if b.get("type") == "text":
+                texts.append(b.get("text", ""))
+                for c in b.get("citations") or []:
+                    if c.get("url"):
+                        sources[c["url"]] = c.get("title") or c["url"]
+        if resp.get("stop_reason") != "pause_turn":
+            break
+        messages = messages + [{"role": "assistant", "content": resp["content"]}]
+    full = "".join(texts).strip()
+    if SPLIT in full:
+        brief, tele = full.split(SPLIT, 1)
+    else:
+        brief, tele = full, ""
+    src = [{"title": t, "url": u} for u, t in sources.items() if u.startswith("https://")]
+    return brief.strip(), tele.strip(), src
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("dir", nargs="?")
+    a = ap.parse_args()
+    d = Path(a.dir) if a.dir else sorted(p for p in Path("out").iterdir() if p.is_dir())[-1]
+    if not os.getenv("ANTHROPIC_API_KEY"):
+        print("ANTHROPIC_API_KEY 없음 — AI 브리핑 생략", file=sys.stderr)
+        return
+    try:
+        ctx = build_context(d)
+        brief, tele, src = run_brief(ctx)
+    except Exception as e:  # noqa: BLE001
+        print(f"AI 브리핑 실패: {e!r}", file=sys.stderr)
+        return
+    if not brief:
+        print("AI 응답이 비어 있음", file=sys.stderr)
+        return
+    if src:
+        brief += "\n\n### 출처\n" + "\n".join(f"- [{s['title']}]({s['url']})" for s in src[:15])
+    brief += f"\n\n_모델: {MODEL}_"
+    (d / "ai_brief.md").write_text(brief, encoding="utf-8")
+    (d / "ai_telegram.txt").write_text(tele or brief[:1200], encoding="utf-8")
+    print(f"AI 브리핑 작성: {d / 'ai_brief.md'} ({len(brief)}자, 출처 {len(src)})", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

@@ -69,6 +69,10 @@
   .bt th:first-child, .bt td:first-child { text-align: left; }
   .bt th { color: var(--sub); font-weight: 600; font-size: 12px; }
   .verdict { font-size: 13px; margin-top: 8px; }
+  .md h2 { font-size: 16px; margin: 18px 0 6px; } .md h2:first-child { margin-top: 0; }
+  .md h3 { font-size: 15px; margin: 14px 0 4px; }
+  .md p { margin: 6px 0; } .md ul { margin: 6px 0; padding-left: 18px; } .md li { margin: 3px 0; }
+  .md a { color: var(--accent); word-break: break-all; } .md em { color: var(--sub); }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 10px 0;
   }
@@ -182,6 +186,7 @@ function level(box, label, v) {
 }
 
 const STRATS = [
+  { key: "ai", name: "AI 브리핑", desc: "Claude가 스크리너 결과와 최근 뉴스·공시를 읽고 쓴 요약입니다. 수치는 스크리너 결과만 인용하도록 제한했지만, AI는 틀릴 수 있으니 출처를 직접 확인하세요.", ai: true },
   { key: "combo", name: "종합 관찰", desc: "백테스트를 통과한 전략의 후보만 모았습니다. 규칙 기반 결과이며 투자 권유가 아닙니다.", combo: true,
     bars: [] },
   { key: "surge", name: "거래량 급증", desc: "거래량이 평소의 2.5배 이상 터졌지만 주가는 아직 ±3% 안에 있는 종목",
@@ -197,7 +202,7 @@ const STRATS = [
   { key: "sectors", name: "업종 추세", desc: "업종 지수의 추세 상태. 하락→전환 시도와 상승 추세 눌림 업종을 먼저 보여줍니다.", sector: true },
   { key: "backtest", name: "검증", desc: "과거 1년 동안 각 전략 신호를 다음 날 시가에 샀다고 가정한 성과입니다. 수수료·세금·슬리피지는 빠져 있습니다.", backtest: true },
 ];
-let CUR = { date: null, strat: "combo" };
+let CUR = { date: null, strat: "ai" };
 
 function specific(g, key, c) {
   if (key === "quiet") {
@@ -333,6 +338,7 @@ function dayStrat(day, key) {
     cands.sort((a, b) => (b["총점"] ?? 0) - (a["총점"] ?? 0));
     return { available: !!DATA.backtest, candidates: cands, excluded_summary: {} };
   }
+  if (key === "ai") return { available: true, candidates: [], excluded_summary: {} };
   if (key === "backtest") return { available: !!DATA.backtest, candidates: [], excluded_summary: {} };
   if (key === "sectors") return { available: Array.isArray(day.sectors), candidates: day.sectors || [], excluded_summary: {} };
   if (day.strategies) return day.strategies[key] || { available: false, candidates: [], excluded_summary: {} };
@@ -372,7 +378,7 @@ function renderTabs(day) {
     b.type = "button"; b.setAttribute("role", "tab");
     b.setAttribute("aria-selected", String(st.key === CUR.strat));
     const n = st.sector ? ds.candidates.filter((r) => SEC_ORDER[r["상태"]] <= 1).length : ds.candidates.length;
-    if (!st.backtest) b.append(el("span", "n", ds.available ? String(n) : "-"));
+    if (!st.backtest && !st.ai) b.append(el("span", "n", ds.available ? String(n) : "-"));
     b.addEventListener("click", () => { CUR.strat = st.key; sync(); render(); });
     t.append(b);
     if (st.key === CUR.strat) requestAnimationFrame(() => b.scrollIntoView({ inline: "center", block: "nearest" }));
@@ -402,6 +408,7 @@ function render() {
 
   const s = $("stats"); s.replaceChildren();
   if (st.backtest) { renderBacktest(s); footer(m); return; }
+  if (st.ai) { renderAI(s, day); footer(m); return; }
   if (st.sector) {
     const cnt = (name) => ds.candidates.filter((r) => r["상태"] === name).length;
     stat(s, "전환 시도", ds.available ? String(cnt("하락→전환 시도")) : "-");
@@ -422,7 +429,7 @@ function render() {
   const tiers = ds.candidates.reduce((a, c) => (a[tierClass(c["제안등급"])]++, a), { t1: 0, t2: 0, t3: 0 });
   stat(s, "후보 종목", ds.available ? String(ds.candidates.length) : "-");
   stat(s, "최우선 관찰", ds.available ? String(tiers.t1) : "-");
-  const total = STRATS.filter((x) => !x.sector && !x.combo && !x.backtest).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
+  const total = STRATS.filter((x) => !x.sector && !x.combo && !x.backtest && !x.ai).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
   stat(s, "전체 전략 합계", String(total));
 
   const l = $("list"); l.replaceChildren();
@@ -453,6 +460,48 @@ function render() {
   footer(m);
 }
 
+function mdToNodes(src) {
+  // 최소 마크다운: 제목, 목록, 굵게, 기울임, https 링크. 모든 텍스트는 textContent 로만 넣는다.
+  const box = el("div", "md");
+  let ul = null;
+  const inline = (parent, text) => {
+    const re = /(\*\*[^*]+\*\*|\[[^\]]+\]\(https:\/\/[^)\s]+\)|_[^_]+_)/g;
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
+      const t = m[0];
+      if (t.startsWith("**")) parent.append(el("strong", null, t.slice(2, -2)));
+      else if (t.startsWith("[")) { const mm = t.match(/^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/); const a = el("a", null, mm[1]); a.href = mm[2]; a.target = "_blank"; a.rel = "noopener noreferrer"; parent.append(a); }
+      else parent.append(el("em", null, t.slice(1, -1)));
+      last = m.index + t.length;
+    }
+    if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+  };
+  for (const raw of String(src).split("\n")) {
+    const line = raw.trimEnd();
+    if (/^\s*[-*] /.test(line)) { if (!ul) { ul = el("ul"); box.append(ul); } const li = el("li"); inline(li, line.replace(/^\s*[-*] /, "")); ul.append(li); continue; }
+    ul = null;
+    if (!line.trim()) continue;
+    const h = line.match(/^(#{2,3}) (.*)$/);
+    if (h) { const e = el(h[1].length === 2 ? "h2" : "h3"); inline(e, h[2]); box.append(e); continue; }
+    if (/^#{1} /.test(line)) { const e = el("h2"); inline(e, line.slice(2)); box.append(e); continue; }
+    const p = el("p"); inline(p, line); box.append(p);
+  }
+  return box;
+}
+
+function renderAI(statsBox, day) {
+  const l = $("list"); l.replaceChildren();
+  $("excl").replaceChildren(el("span", "chip", "해당 없음"));
+  stat(statsBox, "검증 통과 후보", String(dayStrat(day, "combo").candidates.length));
+  stat(statsBox, "전체 후보", String(STRATS.filter((x) => !x.sector && !x.combo && !x.backtest && !x.ai).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0)));
+  stat(statsBox, "브리핑", day.ai_brief ? "있음" : "없음");
+  const k = el("div", "card");
+  if (!day.ai_brief) k.append(el("div", "empty", "이 날짜에는 AI 브리핑이 없습니다. (ANTHROPIC_API_KEY 미설정 또는 생성 전)"));
+  else k.append(mdToNodes(day.ai_brief));
+  l.append(k);
+}
+
 function renderBacktest(statsBox) {
   const bt = DATA.backtest;
   const l = $("list"); l.replaceChildren();
@@ -464,7 +513,7 @@ function renderBacktest(statsBox) {
   stat(statsBox, "기준선 20일", P(bt["기준선"]?.["20일"]));
   stat(statsBox, "총 신호", String(Object.values(bt["전략"]).reduce((a, v) => a + (v["신호수"] || 0), 0)));
 
-  for (const sx of STRATS.filter((x) => !x.sector && !x.backtest && !x.combo)) {
+  for (const sx of STRATS.filter((x) => !x.sector && !x.backtest && !x.combo && !x.ai)) {
     const v = bt["전략"][sx.key];
     const k = el("div", "card");
     const top = el("div", "row");
@@ -528,7 +577,7 @@ fetch("data.json", { cache: "no-store" })
     $("gen").textContent = `업데이트 ${d.generated} · ${d.days.length}거래일 보관`;
     const sel = $("date");
     for (const day of d.days) {
-      const n = STRATS.filter((x) => !x.sector && !x.combo && !x.backtest).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
+      const n = STRATS.filter((x) => !x.sector && !x.combo && !x.backtest && !x.ai).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
       const o = el("option", null, `${fmtD(day.date)} · ${n}종목`);
       o.value = day.date; sel.append(o);
     }
@@ -536,6 +585,7 @@ fetch("data.json", { cache: "no-store" })
     const want = q.get("d");
     CUR.date = d.days.some((x) => x.date === want) ? want : d.days[0]?.date;
     if (STRATS.some((x) => x.key === q.get("s"))) CUR.strat = q.get("s");
+    else if (!d.days.find((x) => x.date === CUR.date)?.ai_brief) CUR.strat = "combo";
     if (!CUR.date) { $("list").append(el("div", "card empty", "아직 결과가 없습니다.")); return; }
     sel.value = CUR.date; render();
     sel.addEventListener("change", () => { CUR.date = sel.value; sync(); render(); });

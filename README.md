@@ -64,3 +64,12 @@ python screener.py --date 20261208 # 특정일
 업종 추세(`sectors.csv`): KOSPI·KOSDAQ 업종 지수별로 상승 추세 / 상승 추세 눌림 / 하락→전환 시도 / 하락 추세 / 횡보·혼조를 판정하고, 후보 종목에 소속 업종을 붙입니다.
 
 공통 제외: 20일 +10% 초과, 5일 내 +10% 급등일, 20일 내 +15% 급등일, 52주 고가 95% 이상. 조건값은 `Config`에서 조정합니다.
+
+## AI 브리핑 (Claude)
+
+`ai_brief.py`가 매일 스크리너 결과를 Claude API에 넘겨 브리핑을 만듭니다 (웹 검색으로 후보 종목 최근 2주 뉴스·공시 확인).
+
+- 시크릿 `ANTHROPIC_API_KEY` 필요 (console.anthropic.com 발급, Claude 구독과 별도 과금)
+- 모델 변경: 환경변수 `AI_MODEL` (기본 `claude-sonnet-5-5`), 검색 횟수 `AI_MAX_SEARCHES` (기본 8)
+- 결과: `results/<날짜>/ai_brief.md` → 대시보드 "AI 브리핑" 탭, 텔레그램 두 번째 메시지
+- 실패해도 스크리너·대시보드는 정상 진행 (`continue-on-error`)
