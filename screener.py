@@ -284,8 +284,11 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         snap = md.snapshot(d, mkt)
         if snap.empty:
             raise SystemExit(f"{d} {mkt} 데이터 없음 — 휴장일이거나 장 마감 전입니다.")
-        cap = md.market_cap(d, mkt)[["시가총액", "상장주식수"]]
-        snap = snap.join(cap, how="left")
+        print(f"  {mkt} 시세 컬럼: {list(snap.columns)}", file=sys.stderr)
+        need = [c for c in ("시가총액", "상장주식수") if c not in snap.columns]
+        if need:
+            cap = md.market_cap(d, mkt)
+            snap = snap.join(cap[[c for c in need if c in cap.columns]], how="left")
         snap["시장"] = mkt
         frames.append(snap)
     snap = pd.concat(frames)

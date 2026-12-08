@@ -31,12 +31,14 @@ jobs:
       - run: pip install -r requirements.txt
 
       - name: Run screener
+        shell: bash
         env:
           KRX_ID: ${{ secrets.KRX_ID }}
           KRX_PW: ${{ secrets.KRX_PW }}
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           TZ: Asia/Seoul
         run: |
+          set -o pipefail
           ARGS=""
           [ -n "${{ inputs.date }}" ] && ARGS="--date ${{ inputs.date }}"
           # pykrx 가 출력하는 로그인 ID 를 로그에서 제거 (pipefail 로 python 실패는 그대로 전파)
