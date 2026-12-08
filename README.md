@@ -1,0 +1,44 @@
+# kr_volume_screener
+
+거래량이 급증했지만 주가는 아직 횡보 중인 국내 주식을 찾는 2단계 파이프라인.
+
+1. `screener.py`: 정량 필터 + 점수 계산 (코드)
+2. `analysis_prompt.md`: 결과 CSV를 LLM이 해석 (프롬프트)
+
+## 설치
+
+```bash
+pip install "pykrx>=1.2.10" pandas numpy requests
+```
+
+## 실행
+
+```bash
+export KRX_ID=...        # data.krx.co.kr 계정 (pykrx 1.2.10+ 필수)
+export KRX_PW=...
+export DART_API_KEY=...  # 선택: opendart.fss.or.kr 무료 발급. 없으면 공시 = 확인 불가
+python screener.py                 # 최근 영업일
+python screener.py --date 20261208 # 특정일
+```
+
+- 투자자별 수급 확정치를 쓰려면 **장 마감 후 18시 이후**에 실행하세요.
+- 1차 필터(거래대금 100억, 등락률 ±3%)를 통과한 종목마다 1년치 일봉을 받으므로 보통 2~5분 걸립니다.
+
+## 출력 (`out/<기준일>/`)
+
+| 파일 | 내용 |
+|---|---|
+| `candidates.csv` | 전체 조건 통과 종목, 지표, 수급, 공시, 점수, 제안등급 |
+| `excluded.csv` | 이력 단계에서 제외된 종목과 사유 |
+| `meta.json` | 기준일, 출처, 지표 정의, 설정, 캘린더 경고 |
+
+## 조건 변경
+
+`Config` dataclass에서만 바꾸세요. 점수 루브릭을 바꾸면 `analysis_prompt.md`의 표도 같이 고쳐야 합니다.
+
+## 알려진 한계
+
+- 관리종목, 투자경고 지정 여부는 KRX 목록 대신 DART 거래소 공시 키워드로만 확인합니다(키가 없으면 확인 불가).
+- 블록딜, 시간외 대량매매, 공매도, 대차잔고는 수집하지 않습니다.
+- 우선주는 종목코드 끝자리가 0이 아닌 것으로 걸러냅니다. 스팩, 리츠, 인프라펀드는 종목명 키워드로 걸러냅니다.
+- 1차 필터에서 탈락한 종목(거래대금 미달 등)은 `excluded.csv`에 기록되지 않습니다.
