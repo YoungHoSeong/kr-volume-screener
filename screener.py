@@ -582,15 +582,17 @@ def analyze_sectors(md: MarketData, d: str, start: str, cfg: Config) -> tuple[li
                 row["상태"] = sector_state(row)
                 members = md.index_members(it, d)
                 row["구성종목수"] = len(members)
-                for c in members:
-                    member_of.setdefault(c, name)
+                for c in members:                    # 가장 세부적인(구성종목이 적은) 업종으로 매핑
+                    prev = member_of.get(c)
+                    if prev is None or len(members) < prev[1]:
+                        member_of[c] = (f"{name}|{mkt}", len(members))
                 rows.append(row)
             except Exception as e:  # noqa: BLE001
                 print(f"  업종 분석 실패 {it} {name}: {e!r}", file=sys.stderr)
     order = {"하락→전환 시도": 0, "상승 추세 눌림": 1, "상승 추세": 2, "횡보·혼조": 3, "하락 추세": 4, "데이터 부족": 5}
     rows.sort(key=lambda r: (order.get(r["상태"], 9), -(r.get("시장대비_20일") or -9)))
-    print(f"  업종 {len(rows)}개 분석: {[r['업종'] for r in rows]}", file=sys.stderr)
-    return rows, member_of
+    print(f"  업종 {len(rows)}개 분석", file=sys.stderr)
+    return rows, {c: v[0] for c, v in member_of.items()}
 
 
 def tier_simple(r: dict) -> str:
@@ -733,7 +735,9 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                **m, **ex}
         if abs(m["당일거래량"] - s["거래량"]) / max(s["거래량"], 1) > 0.01:
             row["데이터경고"] = f"거래량 소스 불일치 KRX={int(s['거래량'])} 네이버={m['당일거래량']}"
-        row["업종"] = member_of.get(t)
+        key = member_of.get(t)
+        row["업종"] = key.split("|")[0] if key else None
+        row["_업종키"] = key
         if t in comb.index:
             row["합산순매수_연속일"] = int(streak.get(t, 0))
             row["합산순매수_10일"] = int(sum10.get(t, 0))
@@ -825,7 +829,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     # 업종별 후보 수
     for sec in sectors:
         for key, res in (("surge", res_a), ("quiet", res_b), ("dryup", res_c), ("reversal", res_d), ("pullback", res_e)):
-            sec[f"후보_{key}"] = sum(1 for r in res if r.get("업종") == sec["업종"])
+            sec[f"후보_{key}"] = sum(1 for r in res if r.get("_업종키") == f"{sec['업종']}|{sec['시장']}")
 
     _write(out_dir, d, cfg, res_a, excluded, calendar_flags(base),
            {"quiet": (res_b, rej_b), "dryup": (res_c, rej_c), "reversal": (res_d, rej_d), "pullback": (res_e, rej_e)},
@@ -852,6 +856,10 @@ def _write(out_dir: Path, d: str, cfg: Config, passed, excluded, cal_flags, othe
     out_dir.mkdir(parents=True, exist_ok=True)
     others = {k: ([], {}) for k in STRATEGIES if k != "surge"} | (others or {})
     pd.DataFrame(sectors or []).to_csv(out_dir / "sectors.csv", index=False, encoding="utf-8-sig")
+    def strip(rs):
+        return [{k: v for k, v in r.items() if not k.startswith("_")} for r in rs]
+    passed = strip(passed)
+    others = {k: (strip(v[0]), v[1]) for k, v in others.items()}
     pd.DataFrame(passed).to_csv(out_dir / "candidates.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame(excluded).to_csv(out_dir / "excluded.csv", index=False, encoding="utf-8-sig")
     for key, (res, _) in others.items():

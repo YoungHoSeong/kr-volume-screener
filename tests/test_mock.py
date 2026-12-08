@@ -97,7 +97,8 @@ class Mock:
         h = make(self.IDX[t][1]).copy(); h["거래대금"] = h["종가"] * h["거래량"]; return h
 
     def index_members(self, t, d):
-        return {"1005": ["000080", "000060"], "1013": ["000090", "000010", "005930"], "2012": ["000070"]}.get(t, [])
+        return {"1005": ["000080", "000060"], "1013": ["000090", "000010", "005930"], "2012": ["000070"],
+                "2001": ["000070", "000050"]}.get(t, [])
 
     def nearest_business_day(self, d): return D
 
@@ -128,6 +129,8 @@ assert "000080" in set(dd["종목코드"]), "D"
 assert "000090" in set(pb["종목코드"]), "E"
 assert set(sec["업종"]) == {"음식료품", "전기전자", "제약"}, "sector filter"
 assert dd.set_index("종목코드").at["000080", "업종"] == "음식료품"
+assert "_업종키" not in dd.columns
+assert sec.set_index("업종").at["음식료품", "후보_reversal"] == 1
 assert set(a["종목코드"]) == {"000010", "005930"}, "A"  # 005930 은 기준용으로 good 과 동일 패턴
 assert "000060" in set(b["종목코드"]), "B"
 assert "000070" in set(c["종목코드"]), "C"
