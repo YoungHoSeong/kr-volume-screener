@@ -38,7 +38,7 @@ jobs:
         env:
           KRX_ID: ${{ secrets.KRX_ID }}
           KRX_PW: ${{ secrets.KRX_PW }}
-          HOLDINGS: ${{ secrets.HOLDINGS }}
+          HOLDINGS: ${{ secrets.HOLDINGS || vars.HOLDINGS }}   # 대시보드 편집은 변수 HOLDINGS 에 저장
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

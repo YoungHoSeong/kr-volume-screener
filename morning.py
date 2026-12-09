@@ -4,7 +4,8 @@
   2) 미보유 — 스크리너 후보 중 주가가 '진입 참고' 가격대 근처인 종목
   3) AI 한 줄 체크포인트 (게이트웨이 또는 Anthropic API, 선택)
 
-보유 종목은 레포의 holdings.txt (시크릿 HOLDINGS 가 있으면 그쪽 우선). 한 줄에 한 종목:
+보유 종목은 Actions 변수 HOLDINGS (대시보드에서 편집, 커밋 없음). 시크릿 HOLDINGS 가 있으면 그쪽 우선,
+둘 다 없으면 레포의 holdings.txt. 한 줄에 한 종목:
     종목코드,매수가[,수량][,메모]
     예) 475150,31200,50,SK이터닉스
 결과: results/morning/<YYYYMMDD>.json, results/morning/latest.json (results 는 암호화 보관)

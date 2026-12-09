@@ -84,4 +84,4 @@ python screener.py --date 20261208 # 특정일
 ## 아침 브리핑 (평일 08:00 전후)
 
 - `morning.yml`이 07:35 KST에 시작 → 전일 종가 기준 보유 종목 손절·익절 참고 상태 + 진입 참고가 ±3% 후보 + AI 체크포인트
-- 보유 종목: 레포의 `holdings.txt`에 한 줄에 하나 `종목코드,매수가,수량,메모` (수량·메모 생략 가능, 공개됨). 시크릿 `HOLDINGS`가 있으면 그쪽 우선
+- 보유 종목: 대시보드 아침 브리핑 탭 → 편집. Actions 변수 `HOLDINGS`에 저장(커밋 없음, 비공개). 최초 1회 fine-grained 토큰(이 레포, Variables·Actions 쓰기) 필요
