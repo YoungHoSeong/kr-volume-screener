@@ -623,7 +623,7 @@ function renderMorning(statsBox) {
     const top = el("div", "row");
     const left = el("div");
     left.append(el("span", "name", h["종목명"] || h["종목코드"]));
-    left.append(el("span", "code", `${h["종목코드"]} · 매수 ${num(h["매수가"])}${h["수량"] ? " × " + h["수량"] : ""}`));
+    left.append(el("span", "code", `${h["종목코드"]} · 매수 ${num(h["매수가"])}${h["수량"] ? " × " + h["수량"] : ""}${h["가격기준"] ? " · " + h["가격기준"] + " 기준" : ""}`));
     left.append(el("span", `hs ${h["상태"]}`, h["상태설명"]));
     top.append(left);
     const p = el("div", `pnl ${sign(h["수익률"])}`, h["수익률"] == null ? "-" : pct(h["수익률"]));
@@ -633,7 +633,7 @@ function renderMorning(statsBox) {
     if (h["무효화"] != null) {
       const lb = el("div", "lvbox");
       const lvl = (label, v, sub) => { const d = el("div", "lv"); d.append(el("span", null, label)); d.append(el("b", null, v == null ? "-" : num(v))); if (sub) d.append(el("small", null, sub)); lb.append(d); };
-      lvl("종가", h["종가"], pct(h["전일대비"]));
+      lvl(String(h["가격기준"] || "").includes("장중") ? "현재가" : "종가", h["종가"], pct(h["전일대비"]));
       lvl("손절 참고", h["무효화"], pct(h["손절까지"]));
       lvl("익절 참고", h["1차저항"], h["저항까지"] == null ? null : pct(h["저항까지"]));
       k.append(lb);

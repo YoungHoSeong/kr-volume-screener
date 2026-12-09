@@ -189,7 +189,13 @@ def main():
     holdings = []
     if hold:
         md = S.MarketData(cfg.request_sleep)
-        holdings = evaluate_holdings(hold, md, base, cfg)
+        # 보유 종목은 오늘까지 조회: 장중이면 네이버 일봉의 오늘 봉(현재가)이 포함된다
+        holdings = evaluate_holdings(hold, md, now.strftime("%Y%m%d"), cfg)
+        for h in holdings:
+            if h.get("기준일") == now.strftime("%Y%m%d"):
+                h["가격기준"] = f"{now:%m/%d %H:%M} 장중" if now.hour * 60 + now.minute < 15 * 60 + 30 else f"{now:%m/%d} 종가"
+            elif h.get("기준일"):
+                h["가격기준"] = f"{h['기준일'][4:6]}/{h['기준일'][6:]} 종가"
     near = near_entry(day_dir, {h["종목코드"] for h in hold}, passed, verdicts)
     log(f"[2] 진입 참고가 근처 {len(near)}종목")
 
