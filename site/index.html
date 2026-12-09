@@ -117,6 +117,12 @@
   .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 999px; margin-right: 4px; }
   .tag.ok { color: var(--t1); background: var(--t1-bg); } .tag.no { color: var(--t3); background: var(--t3-bg); }
   .tag.watch { color: var(--sub); background: var(--bar); }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 12px;
+    background: var(--bar); margin: 14px 0 0; }
+  .seg button { font: inherit; font-size: 14px; font-weight: 600; border: 0; border-radius: 9px; padding: 9px 6px;
+    background: transparent; color: var(--sub); cursor: pointer; min-height: 40px; }
+  .seg button[aria-selected="true"] { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+  .sect { font-size: 17px; margin: 22px 0 8px; }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 10px 0;
   }
@@ -178,8 +184,9 @@
       <h1>초기 수급 스크리너</h1>
       <div class="sub"><span id="gen"></span> · <button type="button" class="logout" id="logout">로그아웃</button></div>
     </div>
-    <select id="date" aria-label="기준일"></select>
   </header>
+  <div class="seg" id="seg" role="tablist"></div>
+  <select id="date" aria-label="기준일" style="margin-top:12px"></select>
   <div id="warn"></div>
   <div class="tabs" id="tabs" role="tablist"></div>
   <div class="desc" id="desc"></div>
@@ -263,7 +270,7 @@ const STRATS = [
   { key: "backtest", name: "검증", desc: "과거 1년 동안 각 전략 신호를 다음 날 시가에 샀다고 가정한 성과입니다. 수수료·세금·슬리피지는 빠져 있습니다.", backtest: true },
 ];
 const isStrat = (x) => !x.sector && !x.combo && !x.backtest && !x.ai && !x.morning && !x.holding && !x.watch;
-let CUR = { date: null, strat: "holdings" };
+let CUR = { date: null, strat: "ai", view: "today" };
 
 function specific(g, key, c) {
   if (key === "quiet") {
@@ -503,7 +510,7 @@ function memberList(members) {
 
 function renderTabs(day) {
   const t = $("tabs"); t.replaceChildren();
-  for (const st of STRATS) {
+  for (const st of STRATS.filter((x) => !x.holding && !x.morning)) {
     const ds = dayStrat(day, st.key);
     const b = el("button", "tab", st.name);
     b.type = "button"; b.setAttribute("role", "tab");
@@ -519,16 +526,44 @@ function renderTabs(day) {
 }
 
 function sync() {
-  const q = new URLSearchParams({ d: CUR.date, s: CUR.strat });
+  const q = new URLSearchParams(CUR.view === "today" ? { v: "today" } : { v: "screen", d: CUR.date, s: CUR.strat });
   history.replaceState(null, "", `?${q}`);
+}
+
+function renderSeg() {
+  const sg = $("seg"); sg.replaceChildren();
+  const hs = DATA.morning?.["보유"] || [];
+  const al = hs.filter((h) => ["stop", "near_stop", "target"].includes(h["상태"])).length;
+  for (const [v, label] of [["today", `내 계좌·아침${al ? ` ⚠${al}` : ""}`], ["screen", "스크리닝 결과"]]) {
+    const b = el("button", null, label); b.type = "button"; b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", String(CUR.view === v));
+    b.addEventListener("click", () => { CUR.view = v; sync(); render(); window.scrollTo(0, 0); });
+    sg.append(b);
+  }
 }
 
 function render() {
   const day = DATA.days.find((d) => d.date === CUR.date);
-  const dateFree = ["holdings", "morning"].includes(CUR.strat);
-  $("date").classList.toggle("hidden", dateFree);
-  $("nexthint")?.classList.toggle("hidden", dateFree);
-  $("exclh").classList.toggle("hidden", dateFree); $("excl").classList.toggle("hidden", dateFree);
+  renderSeg();
+  const today = CUR.view === "today";
+  for (const id of ["date", "nexthint", "tabs", "exclh", "excl"]) $(id)?.classList.toggle("hidden", today);
+  if (today) {
+    $("warn").replaceChildren();
+    $("desc").textContent = "날짜 선택과 상관없이 최신 기준입니다. 규칙 기반 참고치이며 투자 권유가 아닙니다.";
+    const s = $("stats"); s.replaceChildren();
+    const hs = DATA.morning?.["보유"] || [], near = DATA.morning?.["진입참고_근처"] || [];
+    stat(s, "보유 종목", String(PENDING ? PENDING.length : hs.length));
+    stat(s, "확인 필요", String(hs.filter((h) => ["stop", "near_stop", "target"].includes(h["상태"])).length));
+    stat(s, "진입 참고 근처", String(near.length));
+    $("list").replaceChildren();
+    $("list").append(el("h2", "sect", "보유 종목"));
+    renderHoldings(null, true);
+    $("list").append(el("h2", "sect", "아침 브리핑"));
+    renderMorning(null, true);
+    $("foot").replaceChildren(el("div", null, "규칙 기반 참고치이며 투자 권유가 아닙니다."));
+    return;
+  }
+  if (STRATS.find((x) => x.key === CUR.strat)?.holding || STRATS.find((x) => x.key === CUR.strat)?.morning) CUR.strat = day.ai_brief ? "ai" : "combo";
   const m = day.meta;
   const st = STRATS.find((x) => x.key === CUR.strat);
   const ds = dayStrat(day, st.key);
@@ -629,10 +664,10 @@ function mdToNodes(src) {
   return box;
 }
 
-function renderHoldings(statsBox) {
+function renderHoldings(statsBox, append = false) {
   const mm = DATA.morning || {};
-  const l = $("list"); l.replaceChildren();
-  $("excl").replaceChildren(el("span", "chip", "해당 없음"));
+  const l = $("list"); if (!append) l.replaceChildren();
+  if (!statsBox) statsBox = el("div");
   let hold = mm["보유"] || [];
   if (PENDING) {
     const done = new Map(hold.map((h) => [h["종목코드"], h]));
@@ -645,8 +680,7 @@ function renderHoldings(statsBox) {
   stat(statsBox, "확인 필요", String(alerts));
   stat(statsBox, "평가손익", hold.some((h) => h["평가손익"] != null) ? `${pnl >= 0 ? "+" : ""}${num(pnl)}` : "-");
   if (mm["작성시각"]) l.append(el("div", "rr", `마지막 계산 ${String(mm["작성시각"]).replace("T", " ").slice(0, 16)} · 종목별 가격 기준 시각은 카드에 표시`));
-  const hh = el("div", "row"); hh.style.alignItems = "center";
-  hh.append(el("h2", null, "보유 종목"));
+  const hh = el("div", "row"); hh.style.alignItems = "center"; hh.style.justifyContent = "flex-end";
   const eb = el("button", "btn", "편집"); eb.type = "button";
   const rb = el("button", "btn", POLLING ? "갱신 중…" : "현재가 갱신"); rb.type = "button"; rb.disabled = POLLING;
   const hb = el("div", "btns"); hb.style.marginTop = "0"; hb.append(rb, eb);
@@ -694,10 +728,10 @@ function renderHoldings(statsBox) {
 
 }
 
-function renderMorning(statsBox) {
+function renderMorning(statsBox, append = false) {
   const mm = DATA.morning;
-  const l = $("list"); l.replaceChildren();
-  $("excl").replaceChildren(el("span", "chip", "해당 없음"));
+  const l = $("list"); if (!append) l.replaceChildren();
+  if (!statsBox) statsBox = el("div");
   if (!mm) { l.append(el("div", "card empty", "아직 아침 브리핑이 없습니다. 평일 08:00에 만들어집니다.")); return; }
   const near = mm["진입참고_근처"] || [];
   const hold = mm["보유"] || [];
@@ -712,7 +746,7 @@ function renderMorning(statsBox) {
   else if (mm["전일_브리핑_요약"]) head.append(el("div", "ai", mm["전일_브리핑_요약"]));
   l.append(head);
 
-  l.append(el("h2", null, "진입 참고가 근처 (미보유)"));
+  l.append(el("h3", null, "진입 참고가 근처 (미보유)"));
   if (!near.length) l.append(el("div", "card empty", "전일 종가 기준으로 진입 참고가 ±3% 안에 든 후보가 없습니다."));
   for (const n of near) {
     const k = el("div", "card");
@@ -1057,8 +1091,9 @@ function start(d) {
   const q = new URLSearchParams(location.search);
   const want = q.get("d");
   CUR.date = d.days.some((x) => x.date === want) ? want : d.days[0]?.date;
-  if (STRATS.some((x) => x.key === q.get("s"))) CUR.strat = q.get("s");
-  else if (!(d.morning?.["보유"] || []).length) CUR.strat = d.morning ? "morning" : (d.days.find((x) => x.date === CUR.date)?.ai_brief ? "ai" : "combo");
+  CUR.strat = d.days.find((x) => x.date === CUR.date)?.ai_brief ? "ai" : "combo";
+  if (STRATS.some((x) => x.key === q.get("s") && !x.holding && !x.morning)) CUR.strat = q.get("s");
+  CUR.view = q.get("v") === "screen" || (q.get("s") && !q.get("v")) ? "screen" : (d.morning ? "today" : "screen");
   if (!CUR.date) { $("list").append(el("div", "card empty", "아직 결과가 없습니다.")); return; }
   sel.value = CUR.date;
   const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10).replace(/-/g, "");
