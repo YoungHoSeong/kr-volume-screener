@@ -703,7 +703,11 @@ function renderHoldings(statsBox, append = false) {
     } catch (e) { rmsg.textContent = `실패: ${e.message}`; rb.disabled = false; rb.textContent = "현재가 갱신"; }
   });
   const editorBox = el("div"); l.append(editorBox);
-  eb.addEventListener("click", () => { editorBox.replaceChildren(); holdingsEditor(editorBox); eb.disabled = true; });
+  const closeEditor = () => { editorBox.replaceChildren(); eb.textContent = "편집"; };
+  eb.addEventListener("click", () => {
+    if (editorBox.children.length) { closeEditor(); return; }
+    holdingsEditor(editorBox, closeEditor); eb.textContent = "닫기";
+  });
   if (!hold.length) l.append(el("div", "card empty", "등록된 보유 종목이 없습니다. 위의 '편집'에서 추가하세요."));
   for (const h of hold) {
     const k = el("div", "card");
@@ -853,7 +857,7 @@ function searchTickers(q) {
   return starts.concat(contains).slice(0, 8);
 }
 
-async function holdingsEditor(box) {
+async function holdingsEditor(box, onClose) {
   const card = el("div", "card"); box.append(card);
   const msg = el("div", "msg");
   const tokWrap = el("details", "tok");
@@ -911,7 +915,8 @@ async function holdingsEditor(box) {
   const btns = el("div", "btns");
   const add = el("button", "btn", "+ 종목 추가"); add.type = "button"; add.onclick = () => addRow();
   const save = el("button", "btn pri", "저장"); save.type = "button";
-  btns.append(add, save); card.append(btns, msg);
+  const cancel = el("button", "btn", "닫기"); cancel.type = "button"; cancel.onclick = () => onClose && onClose();
+  btns.append(add, save, cancel); card.append(btns, msg);
 
   let exists = false;
   if (!ghTok.get()) msg.textContent = "토큰을 저장하면 현재 등록된 보유 종목을 불러옵니다.";
