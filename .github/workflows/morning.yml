@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 20
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deploy1.outputs.page_url || steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -75,5 +75,13 @@ jobs:
         with:
           path: site
 
+      - id: deploy1                  # 업로드 직후 아티팩트 조회가 간헐적으로 실패해 1회 재시도
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - if: steps.deploy1.outcome == 'failure'
+        run: sleep 30
+
       - id: deployment
+        if: steps.deploy1.outcome == 'failure'
         uses: actions/deploy-pages@v4
