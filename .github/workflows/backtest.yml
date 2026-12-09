@@ -10,6 +10,10 @@ on:
         description: "평가 거래일 수"
         required: false
         default: "250"
+      reanalyze:
+        description: "시세 재수집 없이 저장된 신호로 조건 검증만 재계산"
+        type: boolean
+        default: false
   schedule:
     - cron: "0 1 1 * *"      # 매월 1일 10:00 KST 재검증
 
@@ -50,6 +54,7 @@ jobs:
         run: |
           set -o pipefail
           ARGS="--days ${{ inputs.days || '250' }}"
+          [ "${{ inputs.reanalyze }}" = "true" ] && ARGS="--reanalyze"
           [ -n "${{ inputs.end }}" ] && ARGS="$ARGS --end ${{ inputs.end }}"
           python backtest.py $ARGS 2>&1 | sed '/로그인 ID/d'
 

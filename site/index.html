@@ -1128,21 +1128,21 @@ function renderConditionStudy(l, bt) {
   const desc = bt["조건설명"] || {};
   const k = el("div", "card");
   k.append(el("span", "name", "고수 검색식 조건 검증"));
-  k.append(el("div", "rr", "각 전략 신호를 조건 충족/미충족으로 나눠 10일 초과수익(무작위 선택 대비) 차이를 비교. +1%p 이상이고 충족 그룹이 플러스면 채택."));
+  k.append(el("div", "rr", "워크포워드 검증: 앞 6개월로 조건을 고르고, 고를 때 쓰지 않은 다음 1개월에서만 채점(한 달씩 밀며 반복). 처음 보는 달에서도 평균 +이고 60% 이상의 달에서 우위면 채택."));
   for (const sx of STRATS.filter(isStrat)) {
     const rows = cs[sx.key]; if (!rows) continue;
     const d = el("details", "rules");
     const ad = Object.entries(rows).filter(([, r]) => r["판정"] === "채택").map(([c]) => c);
     d.append(el("summary", null, `${sx.name} — 채택 ${ad.length}개${ad.length ? ": " + ad.join(", ") : ""}`));
     const tb = el("table", "rtab"); const hr = el("tr");
-    ["조건", "충족(건)", "차이 10일", "상승장/하락장", "판정"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+    ["조건", "충족(건)", "표본 내 차이", "처음 보는 달 차이", "판정"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
     for (const [c, r] of Object.entries(rows).sort((a, b) => (b[1]["lift_10일"] ?? -9) - (a[1]["lift_10일"] ?? -9))) {
       const tr = el("tr");
       const c1 = el("td"); c1.append(el("b", null, c)); c1.append(el("small", null, desc[c]?.["설명"] || "")); tr.append(c1);
       tr.append(el("td", "n", String(r["충족"]["표본"])));
       tr.append(el("td", `n ${sign(r["lift_10일"])}`, P(r["lift_10일"])));
-      const by = r["국면별_lift_10일"] || {};
-      tr.append(el("td", "n", `${P(by["상승장"])}\n${P(by["하락장"])}`));
+      const wf = r["워크포워드"] || {}, by = r["국면별_lift_10일"] || {};
+      tr.append(el("td", "n", `${P(wf["검증_평균lift"])}\n${wf["검증구간"] ? `${wf["검증구간"]}개월 중 ${Math.round((wf["검증_우위비율"] || 0) * 100)}%` : "-"}${by["상승장"] != null || by["하락장"] != null ? `\n상승장 ${P(by["상승장"])} / 하락장 ${P(by["하락장"])}` : ""}`));
       tr.append(el("td", r["판정"] === "채택" ? "pos" : null, r["판정"]));
       tb.append(tr);
     }
@@ -1201,6 +1201,8 @@ function renderBacktest(statsBox) {
       tb.append(tr);
     }
     const wrap = el("div", "btwrap"); wrap.append(tb); k.append(wrap);
+    const pm = v["실무지표_손절규칙"] || v["실무지표_20일"];
+    if (pm && pm["기대값"] != null) k.append(el("div", "rr", `실무 지표(${v["실무지표_손절규칙"] ? "손절 규칙 적용" : "20일 보유"}) — Profit Factor ${pm["ProfitFactor"] ?? "-"} · 기대값 ${P(pm["기대값"])} · 평균 이익 ${P(pm["평균이익"])} / 평균 손실 ${P(pm["평균손실"])} · 최대 낙폭(10% 비중) ${P(pm["MDD_10%비중"])}`));
     const hi = v["점수70이상"]?.["20일"], lo = v["점수70미만"]?.["20일"];
     if (hi || lo) k.append(el("div", "rr", `점수 70↑ 20일 평균 ${P(hi?.["평균"])} (${hi?.["표본"] ?? 0}건) · 70↓ ${P(lo?.["평균"])} (${lo?.["표본"] ?? 0}건)`));
     if (bt["월별양수비율"]?.[sx.key] != null) k.append(el("div", "rr", `월별로 무작위 선택보다 나았던 달: ${Math.round(bt["월별양수비율"][sx.key] * 100)}%`));

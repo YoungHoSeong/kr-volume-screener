@@ -356,6 +356,62 @@ def condition_study(res: pd.DataFrame, min_n: int = 20) -> dict:
     return out
 
 
+def walk_forward_conditions(res: pd.DataFrame, train_m: int = 6, min_train: int = 15) -> dict:
+    """워크포워드 조건 검증: 앞 train_m개월로 '채택' 여부를 정하고, 바로 다음 1개월(처음 보는 달)에서만 채점.
+    한 달씩 밀며 반복. 고른 데이터로 채점하는 과최적화를 막는 실무 표준 방식."""
+    out = {}
+    if res.empty or "기준선_10일" not in res:
+        return out
+    r = res.dropna(subset=["수익률_10일", "기준선_10일"]).copy()
+    r["초과"] = r["수익률_10일"] - r["기준선_10일"]
+    r["월"] = r["날짜"].astype(str).str[:6]
+    months = sorted(r["월"].unique())
+    conds = [c for c in r.columns if c.startswith("조건_")]
+    for key in sorted(r["전략"].unique()):
+        sub = r[r["전략"] == key]
+        rows = {}
+        for col in conds:
+            f = sub[col].fillna(False).astype(bool)
+            oos, picked = [], 0
+            for i in range(train_m, len(months)):
+                tr = sub["월"].isin(months[i - train_m:i])
+                te = sub["월"] == months[i]
+                a, b = sub.loc[tr & f, "초과"], sub.loc[tr & ~f, "초과"]
+                if len(a) < min_train or len(b) < min_train:
+                    continue
+                if a.mean() - b.mean() >= 0.01 and a.mean() > 0:          # 학습 구간에서 채택
+                    picked += 1
+                    ta, tb = sub.loc[te & f, "초과"], sub.loc[te & ~f, "초과"]
+                    if len(ta) >= 3 and len(tb) >= 3:
+                        oos.append(float(ta.mean() - tb.mean()))
+            if not oos:
+                verdict = "보류(검증 구간 부족)"
+            else:
+                hit = sum(x > 0 for x in oos) / len(oos)
+                m = float(np.mean(oos))
+                verdict = "채택" if len(oos) >= 3 and m > 0 and hit >= 0.6 else "기각" if m <= 0 else "보류(일관성 부족)"
+            rows[col[3:]] = {"학습채택횟수": picked, "검증구간": len(oos),
+                             "검증_평균lift": round(float(np.mean(oos)), 4) if oos else None,
+                             "검증_우위비율": round(sum(x > 0 for x in oos) / len(oos), 2) if oos else None,
+                             "판정": verdict}
+        out[key] = rows
+    return out
+
+
+def pro_metrics(x: pd.Series) -> dict:
+    """실무 성과 지표: 손익비(Profit Factor), 기대값, 순차 진입 가정 최대 낙폭"""
+    x = x.dropna()
+    if x.empty:
+        return {}
+    gain, loss = x[x > 0].sum(), -x[x < 0].sum()
+    eq = (1 + x / 10).cumprod()            # 신호마다 자본의 10% 투입 가정
+    return {"ProfitFactor": round(float(gain / loss), 2) if loss > 0 else None,
+            "기대값": round(float(x.mean()), 4),
+            "평균이익": round(float(x[x > 0].mean()), 4) if (x > 0).any() else None,
+            "평균손실": round(float(x[x < 0].mean()), 4) if (x < 0).any() else None,
+            "MDD_10%비중": round(float((eq / eq.cummax() - 1).min()), 4)}
+
+
 def baseline_returns(hist: dict, day_rows: dict[str, pd.DataFrame], cfg: S.Config, names: dict) -> dict:
     """날짜별: 거래대금 30억 이상 보통주 전체의 n일 평균 수익률 (다음날 시가 진입)"""
     out = {n: {} for n in HOLDS}
@@ -492,6 +548,9 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
     for key in ("surge", "quiet", "dryup", "reversal", "pullback", "shot"):
         sub = res[res["전략"] == key] if not res.empty else res
         st = stats(sub)
+        if len(sub):
+            st["실무지표_20일"] = pro_metrics(sub["수익률_20일"]) if "수익률_20일" in sub else {}
+            st["실무지표_손절규칙"] = pro_metrics(sub["손절규칙_수익률"]) if "손절규칙_수익률" in sub else {}
         st["점수70이상"] = stats(sub[sub["총점"] >= 70]) if len(sub) else None
         st["점수70미만"] = stats(sub[sub["총점"] < 70]) if len(sub) else None
         summary["전략"][key] = st
@@ -500,6 +559,13 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         res["국면"] = regime_of(res, idx)
         summary["국면분포"] = res["국면"].value_counts().to_dict()
         summary["조건검증"] = condition_study(res)
+        wf = walk_forward_conditions(res)
+        for k, rows in wf.items():                                   # 최종 판정은 워크포워드 기준
+            for c, w in rows.items():
+                if k in summary["조건검증"] and c in summary["조건검증"][k]:
+                    summary["조건검증"][k][c]["표본내_판정"] = summary["조건검증"][k][c]["판정"]
+                    summary["조건검증"][k][c]["워크포워드"] = w
+                    summary["조건검증"][k][c]["판정"] = w["판정"]
         summary["조건설명"] = {k: {"출처": a, "설명": b} for k, (a, b) in E.RULES.items()}
         adopted = [(k, c) for k, rows in summary["조건검증"].items() for c, r in rows.items() if r["판정"] == "채택"]
         log(f"[고수 조건] 채택 {len(adopted)}건: {adopted}")
@@ -517,12 +583,43 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
     return summary
 
 
+def reanalyze(out_dir: Path) -> None:
+    """이미 저장된 signals.csv 로 조건 검증·워크포워드·실무 지표만 다시 계산 (시세 재수집 없음)"""
+    res = pd.read_csv(out_dir / "signals.csv", dtype={"종목코드": str, "날짜": str})
+    summ = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
+    for c in [c for c in res.columns if c.startswith("조건_")]:
+        res[c] = res[c].astype(str).eq("True")
+    if "국면" not in res:
+        res["국면"] = None
+    summ["조건검증"] = condition_study(res)
+    for k, rows in walk_forward_conditions(res).items():
+        for c, w in rows.items():
+            if k in summ["조건검증"] and c in summ["조건검증"][k]:
+                summ["조건검증"][k][c]["표본내_판정"] = summ["조건검증"][k][c]["판정"]
+                summ["조건검증"][k][c]["워크포워드"] = w
+                summ["조건검증"][k][c]["판정"] = w["판정"]
+    summ["조건설명"] = {k: {"출처": a, "설명": b} for k, (a, b) in E.RULES.items()}
+    for key in summ.get("전략", {}):
+        sub = res[res["전략"] == key]
+        if len(sub):
+            summ["전략"][key]["실무지표_20일"] = pro_metrics(sub["수익률_20일"]) if "수익률_20일" in sub else {}
+            summ["전략"][key]["실무지표_손절규칙"] = pro_metrics(sub["손절규칙_수익률"]) if "손절규칙_수익률" in sub else {}
+    summ["재분석시각"] = datetime.now().isoformat(timespec="seconds")
+    (out_dir / "summary.json").write_text(json.dumps(summ, ensure_ascii=False, indent=2), encoding="utf-8")
+    adopted = [(k, c) for k, rows in summ["조건검증"].items() for c, r in rows.items() if r["판정"] == "채택"]
+    log(f"[재분석] 워크포워드 채택 {len(adopted)}건: {adopted}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--end", help="평가 마지막 신호일 YYYYMMDD (기본: 최근 영업일)")
+    ap.add_argument("--reanalyze", action="store_true", help="저장된 신호로 조건 검증만 재계산")
     ap.add_argument("--days", type=int, default=250)
     ap.add_argument("--out", default="results/backtest")
     a = ap.parse_args()
+    if a.reanalyze:
+        reanalyze(Path(a.out))
+        return
     if not (os.getenv("KRX_ID") and os.getenv("KRX_PW")):
         raise SystemExit("KRX_ID / KRX_PW 환경변수를 설정하세요.")
     cfg = S.Config()
