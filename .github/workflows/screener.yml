@@ -55,6 +55,17 @@ jobs:
           # pykrx 가 출력하는 로그인 ID 를 로그에서 제거 (pipefail 로 python 실패는 그대로 전파)
           python screener.py $ARGS 2>&1 | sed '/로그인 ID/d'
 
+      - name: Forward tracking
+        continue-on-error: true
+        shell: bash
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          TZ: Asia/Seoul
+        run: |
+          set -o pipefail
+          python tracker.py 2>&1 | sed '/로그인 ID/d'
+
       - name: AI brief
         continue-on-error: true      # AI 실패가 스크리너 결과 저장을 막지 않게
         env:

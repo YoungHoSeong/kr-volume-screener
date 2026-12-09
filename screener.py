@@ -1093,6 +1093,11 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                     r.update(L.candidate_levels(sanitize(hists[t]), r, cfg))
                 except Exception as e:  # noqa: BLE001
                     print(f"  레벨 재계산 실패 {t}: {type(e).__name__}", file=sys.stderr)
+            try:
+                import expert_rules as E
+                r["고수조건"] = ",".join(E.matched(E.expert_flags(sanitize(hists[t]))))
+            except Exception:  # noqa: BLE001
+                r["고수조건"] = ""
             rr = r.get("손익비_진입참고")
             r.setdefault("손익비_판정", "양호" if rr and rr >= 2 else "보통" if rr and rr >= 1.5 else "미달")
             r.setdefault("손익비_통과", bool(rr and rr >= 1.5))

@@ -30,6 +30,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+import expert_rules as E
 import screener as S
 
 HOLDS = (5, 10, 20)
@@ -169,6 +170,10 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
             row["외국인_10일"] = float(fo.loc[t, last10].sum()) if t in fo.index else None
             row["기관합계_10일"] = float(fk.loc[t, last10].sum()) if t in fk.index else None
 
+        try:
+            flags = {f"조건_{k}": v for k, v in E.expert_flags(hh).items()}
+        except Exception:  # noqa: BLE001
+            flags = {}
         checks = {
             "surge": (lambda r: S.exclusion_reason(r, cfg), lambda r: S.score(r, r)),
             "quiet": (lambda r: S.quiet_reject(r, cfg), S.score_quiet),
@@ -190,7 +195,7 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
                         "총점": total, "신호종가": row["종가"],
                         "손절가": float(row["슈팅중간값"] if key == "shot" else row["최근20일저점"]),
                         **({"대기진입가": lv["진입참고"], "대기손절가": lv["무효화"], "목표가": lv["1차저항"]}
-                           if key == "shot" and (lv := S.shot_levels(row)) else {})})
+                           if key == "shot" and (lv := S.shot_levels(row)) else {}), **flags})
     return out
 
 
@@ -290,6 +295,67 @@ def shot_zone(sig: pd.DataFrame, hist: dict, wait: int = 10, hold: int = 20) -> 
             "기간만료": int((f["청산"] == "기간만료").sum())}
 
 
+def regime_of(res: pd.DataFrame, idx: dict) -> pd.Series:
+    """신호일 시장 국면: 해당 지수 종가가 60일선 위면 상승장, 아래면 하락장"""
+    out = []
+    for _, r in res.iterrows():
+        ib = idx.get(r["시장"])
+        lab = None
+        if ib is not None and len(ib):
+            k = ib.index.searchsorted(pd.Timestamp(r["날짜"]), side="right")
+            if k >= 60:
+                cc = ib["종가"].iloc[:k]
+                lab = "상승장" if float(cc.iloc[-1]) > float(cc.tail(60).mean()) else "하락장"
+        out.append(lab)
+    return pd.Series(out, index=res.index)
+
+
+def condition_study(res: pd.DataFrame, min_n: int = 20) -> dict:
+    """전략 × 고수 조건: 조건 충족 신호와 미충족 신호의 기준선 대비 초과수익 차이(lift)를 비교"""
+    out = {}
+    if res.empty:
+        return out
+    ex = {n: res[f"수익률_{n}일"] - res[f"기준선_{n}일"] for n in (10, 20)
+          if f"수익률_{n}일" in res and f"기준선_{n}일" in res}
+    if 10 not in ex:
+        return out
+
+    def cell(mask):
+        x10, x20 = ex[10][mask].dropna(), ex.get(20, ex[10])[mask].dropna()
+        r20 = res.loc[mask, "수익률_20일"].dropna() if "수익률_20일" in res else x20
+        return {"표본": int(len(x10)), "초과_10일": round(float(x10.mean()), 4) if len(x10) else None,
+                "초과_20일": round(float(x20.mean()), 4) if len(x20) else None,
+                "승률_20일": round(float((r20 > 0).mean()), 3) if len(r20) else None}
+
+    for key in sorted(res["전략"].unique()):
+        sub = res["전략"] == key
+        rows = {}
+        for col in [c for c in res.columns if c.startswith("조건_")]:
+            flag = res[col].fillna(False).astype(bool)
+            on, off = cell(sub & flag), cell(sub & ~flag)
+            lift10 = (on["초과_10일"] - off["초과_10일"]) if on["초과_10일"] is not None and off["초과_10일"] is not None else None
+            lift20 = (on["초과_20일"] - off["초과_20일"]) if on["초과_20일"] is not None and off["초과_20일"] is not None else None
+            by = {}
+            for rg in ("상승장", "하락장"):
+                m = sub & (res["국면"] == rg)
+                a, b = cell(m & flag), cell(m & ~flag)
+                if a["표본"] >= 10 and b["표본"] >= 10:
+                    by[rg] = round(a["초과_10일"] - b["초과_10일"], 4)
+            if on["표본"] < min_n or lift10 is None:
+                verdict = "보류(표본 부족)"
+            elif lift10 >= 0.01 and (lift20 or 0) >= 0 and on["초과_10일"] > 0:
+                verdict = "채택"
+            elif lift10 <= 0:
+                verdict = "기각"
+            else:
+                verdict = "보류(효과 약함)"
+            rows[col[3:]] = {"충족": on, "미충족": off, "lift_10일": round(lift10, 4) if lift10 is not None else None,
+                             "lift_20일": round(lift20, 4) if lift20 is not None else None,
+                             "국면별_lift_10일": by, "판정": verdict}
+        out[key] = rows
+    return out
+
+
 def baseline_returns(hist: dict, day_rows: dict[str, pd.DataFrame], cfg: S.Config, names: dict) -> dict:
     """날짜별: 거래대금 30억 이상 보통주 전체의 n일 평균 수익률 (다음날 시가 진입)"""
     out = {n: {} for n in HOLDS}
@@ -360,10 +426,10 @@ def stats(df: pd.DataFrame) -> dict:
 
 def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> dict:
     base = datetime.strptime(end, "%Y%m%d").date()
-    start = (base - timedelta(days=int((days + 220) * 1.5))).strftime("%Y%m%d")
+    start = (base - timedelta(days=int((days + 300) * 1.5))).strftime("%Y%m%d")
     ref = md.history(start, end, "005930")
     all_days = [x.strftime("%Y%m%d") for x in ref.index]
-    need = days + 200                               # 지표 워밍업 ~181일 + 여유
+    need = days + 280                               # 지표 워밍업: 240일선·52주 신고가(고수 조건) + 여유
     tdays = all_days[-need:]
     test_days = tdays[-days:]
     flow_days = tdays[-(days + 10):]
@@ -430,6 +496,15 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         st["점수70미만"] = stats(sub[sub["총점"] < 70]) if len(sub) else None
         summary["전략"][key] = st
 
+    try:
+        res["국면"] = regime_of(res, idx)
+        summary["국면분포"] = res["국면"].value_counts().to_dict()
+        summary["조건검증"] = condition_study(res)
+        summary["조건설명"] = {k: {"출처": a, "설명": b} for k, (a, b) in E.RULES.items()}
+        adopted = [(k, c) for k, rows in summary["조건검증"].items() for c, r in rows.items() if r["판정"] == "채택"]
+        log(f"[고수 조건] 채택 {len(adopted)}건: {adopted}")
+    except Exception as e:  # noqa: BLE001
+        log(f"  고수 조건 검증 실패: {e!r}")
     try:
         summary["슈팅_대기진입"] = shot_zone(sig, hist)
         log(f"[슈팅 대기진입] {summary['슈팅_대기진입']}")

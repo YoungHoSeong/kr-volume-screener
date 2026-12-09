@@ -180,6 +180,7 @@
 .rtab td small{display:block;color:var(--muted,#888);margin-top:2px;line-height:1.4}.rtab td.n{white-space:pre;text-align:right;font-variant-numeric:tabular-nums}
 .rrv{display:inline-block;margin-right:6px;padding:1px 6px;border-radius:6px;font-weight:600}.rrv.good{background:rgba(34,197,94,.15);color:#22c55e}.rrv.mid{background:rgba(245,158,11,.15);color:#f59e0b}.rrv.bad{background:rgba(239,68,68,.15);color:#ef4444}
 .card.dim{opacity:.55}
+.xtags{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px}.xtags .tag{font-size:11px}
 .zone{margin-top:6px;font-size:12px;padding:6px 8px;border-radius:6px}.zone.wait{background:rgba(148,163,184,.12);color:#94a3b8}.zone.go{background:rgba(34,197,94,.12);color:#22c55e}
 .nearres{display:block;margin:6px 2px 0;color:#f59e0b;font-size:12px}
 .rules .basis{display:block;margin-top:6px;color:var(--muted,#888)}
@@ -391,6 +392,7 @@ function card(c, strat) {
     lvl("1차 저항", c["1차저항"], c["저항까지_현재가"] != null ? pct(c["저항까지_현재가"]) : null);
     k.append(lb);
     const rr = (x) => x == null ? "-" : `${Number(x).toFixed(1)} : 1`;
+    if (c["고수조건"]) { const tg = el("div", "xtags"); String(c["고수조건"]).split(",").filter(Boolean).forEach((x) => tg.append(el("span", "tag ok", x))); k.append(tg); }
     const rv = el("div", "rr", `손익비 — 현재가 ${rr(c["손익비_현재가"])} · 진입 참고가 ${rr(c["손익비_진입참고"])}${c["손절근거"] ? " · 손절 근거: " + c["손절근거"] : ""}`);
     if (c["진입상태"]) k.append(el("div", String(c["진입상태"]).startsWith("대기") ? "zone wait" : "zone go",
       `${c["진입상태"]}${c["2차목표"] ? ` · 목표1 ${num(c["1차저항"])} / 목표2 ${num(c["2차목표"])}` : ""}`));
@@ -582,6 +584,8 @@ function render() {
     renderHoldings(null, true);
     $("list").append(el("h2", "sect", "아침 브리핑"));
     renderMorning(null, true);
+    $("list").append(el("h2", "sect", "실전 추적 성과"));
+    renderTracking();
     $("foot").replaceChildren(el("div", null, "규칙 기반 참고치이며 투자 권유가 아닙니다."));
     return;
   }
@@ -1073,6 +1077,68 @@ function renderAI(statsBox, day) {
   if (parts.after.join("").trim()) { const k = el("div", "card"); k.append(mdToNodes(parts.after.join("\n"))); l.append(k); }
 }
 
+function renderTracking() {
+  const t = DATA.tracking, l = $("list");
+  const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+  if (!t) { l.append(el("div", "card empty", "추적 기록이 아직 없습니다. 다음 스크리너 실행(평일 18:30)부터 손익비 통과 종목이 자동 기록됩니다.")); return; }
+  const e = t["전체"];
+  const head = el("div", "card");
+  head.append(el("div", "rr", `${t["시작일"] ? fmtD(String(t["시작일"])) : "-"}부터 · 등록 ${e["등록"]} · 체결 ${e["체결"]} · 보유 중 ${e["보유중"]} · 종료 ${e["종료"]} · 미체결 ${e["미체결"]}`));
+  head.append(el("div", "rr", `종료 기준 승률 ${e["승률"] == null ? "-" : Math.round(e["승률"] * 100) + "%"} · 평균 ${P(e["평균수익률"])} · 평균 R ${e["평균R"] ?? "-"} · 지수대비 ${P(e["지수대비"])} · 목표 ${e["목표도달"]} / 손절 ${e["손절"]}`));
+  const tb = el("table", "bt"); const hr = el("tr");
+  ["전략", "종료", "승률", "평균", "평균R", "지수대비", "실전 판정"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+  for (const [k, b] of Object.entries(t["전략별"] || {})) {
+    const tr = el("tr");
+    [b["이름"], `${b["종료"]}/${b["등록"]}`, b["승률"] == null ? "-" : Math.round(b["승률"] * 100) + "%", P(b["평균수익률"]), b["평균R"] ?? "-", P(b["지수대비"]), b["실전판정"]]
+      .forEach((x, i) => tr.append(el("td", i === 5 ? sign(b["지수대비"]) : null, String(x))));
+    tb.append(tr);
+  }
+  const w = el("div", "btwrap"); w.append(tb); head.append(w);
+  head.append(el("small", "basis", t["판단기준"]));
+  const d = el("details", "rules"); d.append(el("summary", null, `최근 기록 ${t["최근"].length}건`));
+  const tb2 = el("table", "rtab"); const h2 = el("tr");
+  ["신호일·종목", "진입/손절/목표", "상태", "수익률"].forEach((h) => h2.append(el("th", null, h))); tb2.append(h2);
+  for (const r of t["최근"]) {
+    const tr = el("tr");
+    const c1 = el("td"); c1.append(el("b", null, r["종목명"])); c1.append(el("small", null, `${fmtD(r["신호일"])} · ${r["전략명"]}${r["고수조건"] ? " · " + r["고수조건"] : ""}`)); tr.append(c1);
+    tr.append(el("td", "n", `${num(r["진입참고"])}\n${num(r["손절"])}\n${num(r["목표"])}`));
+    tr.append(el("td", null, r["상태"] + (r["청산사유"] ? `\n${r["청산사유"]}` : "")));
+    tr.append(el("td", `n ${sign(r["수익률"])}`, r["수익률"] == null ? "-" : `${P(r["수익률"])}\nR ${r["R"] ?? "-"}`));
+    tb2.append(tr);
+  }
+  d.append(tb2); head.append(d);
+  l.append(head);
+}
+
+function renderConditionStudy(l, bt) {
+  const cs = bt["조건검증"]; if (!cs) return;
+  const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%p`;
+  const desc = bt["조건설명"] || {};
+  const k = el("div", "card");
+  k.append(el("span", "name", "고수 검색식 조건 검증"));
+  k.append(el("div", "rr", "각 전략 신호를 조건 충족/미충족으로 나눠 10일 초과수익(무작위 선택 대비) 차이를 비교. +1%p 이상이고 충족 그룹이 플러스면 채택."));
+  for (const sx of STRATS.filter(isStrat)) {
+    const rows = cs[sx.key]; if (!rows) continue;
+    const d = el("details", "rules");
+    const ad = Object.entries(rows).filter(([, r]) => r["판정"] === "채택").map(([c]) => c);
+    d.append(el("summary", null, `${sx.name} — 채택 ${ad.length}개${ad.length ? ": " + ad.join(", ") : ""}`));
+    const tb = el("table", "rtab"); const hr = el("tr");
+    ["조건", "충족(건)", "차이 10일", "상승장/하락장", "판정"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+    for (const [c, r] of Object.entries(rows).sort((a, b) => (b[1]["lift_10일"] ?? -9) - (a[1]["lift_10일"] ?? -9))) {
+      const tr = el("tr");
+      const c1 = el("td"); c1.append(el("b", null, c)); c1.append(el("small", null, desc[c]?.["설명"] || "")); tr.append(c1);
+      tr.append(el("td", "n", String(r["충족"]["표본"])));
+      tr.append(el("td", `n ${sign(r["lift_10일"])}`, P(r["lift_10일"])));
+      const by = r["국면별_lift_10일"] || {};
+      tr.append(el("td", "n", `${P(by["상승장"])}\n${P(by["하락장"])}`));
+      tr.append(el("td", r["판정"] === "채택" ? "pos" : null, r["판정"]));
+      tb.append(tr);
+    }
+    d.append(tb); k.append(d);
+  }
+  l.append(k);
+}
+
 function renderBacktest(statsBox) {
   const bt = DATA.backtest;
   const l = $("list"); l.replaceChildren();
@@ -1129,6 +1195,7 @@ function renderBacktest(statsBox) {
     if (bt["판정"]?.[sx.key]) k.append(el("div", "verdict", bt["판정"][sx.key]));
     l.append(k);
   }
+  renderConditionStudy(l, bt);
   const note = el("div", "card disc");
   note.textContent = `방법: ${Object.entries(bt["방법"] || {}).map(([a, b]) => `${a} — ${b}`).join(" / ")}`;
   l.append(note);

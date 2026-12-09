@@ -132,9 +132,11 @@ def main():
         backtest["판정"], backtest["월별양수비율"], backtest["통과"] = verdicts(RESULTS / "backtest" / "signals.csv", backtest)
     gh_token = os.getenv("DASHBOARD_GH_TOKEN") or None   # vault.py site 단계에서 통째로 암호화됨
     tickers = load_tickers()
+    tp = RESULTS / "tracking" / "summary.json"
+    tracking = json.loads(tp.read_text(encoding="utf-8")) if tp.exists() else None
     mp = RESULTS / "morning" / "latest.json"
     morning = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
-    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "morning": morning,
+    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "morning": morning, "tracking": tracking,
                                                 "gh_token": gh_token, "tickers": tickers},
                                                ensure_ascii=False), encoding="utf-8")
     print(f"site/data.json: {len(days)}일 · 종목 목록 {len(tickers)}개")
