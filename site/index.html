@@ -614,7 +614,18 @@ function renderMorning(statsBox) {
   const hh = el("div", "row"); hh.style.alignItems = "center";
   hh.append(el("h2", null, "보유 종목"));
   const eb = el("button", "btn", "편집"); eb.type = "button";
-  hh.append(eb); l.append(hh);
+  const rb = el("button", "btn", POLLING ? "갱신 중…" : "현재가 갱신"); rb.type = "button"; rb.disabled = POLLING;
+  const hb = el("div", "btns"); hb.style.marginTop = "0"; hb.append(rb, eb);
+  hh.append(hb); l.append(hh);
+  const rmsg = el("div", "msg"); l.append(rmsg);
+  rb.addEventListener("click", async () => {
+    if (!ghTok.get()) { rmsg.textContent = "GitHub 토큰이 없어 갱신할 수 없습니다. 레포 시크릿 DASHBOARD_GH_TOKEN 을 확인하세요."; return; }
+    rb.disabled = true; rb.textContent = "갱신 중…"; rmsg.textContent = "";
+    try {
+      await gh("actions/workflows/morning.yml/dispatches", { method: "POST", body: JSON.stringify({ ref: GH.branch }) });
+      waitForRefresh();
+    } catch (e) { rmsg.textContent = `실패: ${e.message}`; rb.disabled = false; rb.textContent = "현재가 갱신"; }
+  });
   const editorBox = el("div"); l.append(editorBox);
   eb.addEventListener("click", () => { editorBox.replaceChildren(); holdingsEditor(editorBox); eb.disabled = true; });
   if (!hold.length) l.append(el("div", "card empty", "등록된 보유 종목이 없습니다. 위의 '편집'에서 추가하세요."));
@@ -708,23 +719,24 @@ let PENDING = null, POLLING = false, PW = null;
 
 async function waitForRefresh() {
   if (POLLING || !PW) return;
-  POLLING = true;
+  POLLING = true; render();
   const before = DATA.morning?.["작성시각"] || "";
   const banner = $("refresh") || (() => { const b = el("div", "warn"); b.id = "refresh"; $("app").insertBefore(b, $("tabs")); return b; })();
-  banner.textContent = "⏳ 보유 종목 반영 중… (보통 3~5분, 자동으로 갱신됩니다)";
+  banner.textContent = "⏳ 현재가·보유 종목 반영 중… (보통 3~5분, 자동으로 갱신됩니다)";
   for (let i = 0; i < 40; i++) {                    // 최대 약 13분
     await new Promise((r) => setTimeout(r, 20000));
     try {
       const d = await decryptData(PW);
       if ((d.morning?.["작성시각"] || "") !== before) {
         PENDING = null; DATA = d; render();
+        POLLING = false; render();
         banner.textContent = "✅ 반영됐습니다."; setTimeout(() => banner.remove(), 6000);
-        POLLING = false; return;
+        return;
       }
     } catch {}
   }
   banner.textContent = "반영이 늦어지고 있습니다. 잠시 뒤 새로고침해 보세요.";
-  POLLING = false;
+  POLLING = false; render();
 }
 
 async function holdingsEditor(box) {
