@@ -6,6 +6,7 @@ results/<기준일>/ 들을 모아 GitHub Pages 용 site/data.json 생성
 from __future__ import annotations
 
 import json
+import os
 import math
 import re
 from datetime import datetime, timedelta, timezone
@@ -107,9 +108,11 @@ def main():
     backtest = json.loads(bt_path.read_text(encoding="utf-8")) if bt_path.exists() else None
     if backtest:
         backtest["판정"], backtest["월별양수비율"], backtest["통과"] = verdicts(RESULTS / "backtest" / "signals.csv", backtest)
+    gh_token = os.getenv("DASHBOARD_GH_TOKEN") or None   # vault.py site 단계에서 통째로 암호화됨
     mp = RESULTS / "morning" / "latest.json"
     morning = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
-    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "morning": morning},
+    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "morning": morning,
+                                                "gh_token": gh_token},
                                                ensure_ascii=False), encoding="utf-8")
     print(f"site/data.json: {len(days)}일")
 

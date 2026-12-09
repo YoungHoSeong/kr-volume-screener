@@ -87,7 +87,7 @@
   .hs.stop, .hs.near_stop { color: var(--t3); background: var(--t3-bg); }
   .hs.target { color: var(--t1); background: var(--t1-bg); }
   .hs.weak { color: var(--warn); background: var(--warn-bg); }
-  .hs.hold, .hs.error { color: var(--sub); background: var(--bar); }
+  .hs.hold, .hs.error, .hs.pending { color: var(--sub); background: var(--bar); }
   .pnl { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: right; }
   .pnl small { display: block; font-size: 12px; font-weight: 500; color: var(--sub); }
   .ai { white-space: pre-wrap; font-size: 14px; }
@@ -593,7 +593,13 @@ function renderMorning(statsBox) {
   const l = $("list"); l.replaceChildren();
   $("excl").replaceChildren(el("span", "chip", "해당 없음"));
   if (!mm) { l.append(el("div", "card empty", "아직 아침 브리핑이 없습니다. 평일 08:00에 만들어집니다.")); return; }
-  const hold = mm["보유"] || [], near = mm["진입참고_근처"] || [];
+  const near = mm["진입참고_근처"] || [];
+  let hold = mm["보유"] || [];
+  if (PENDING) {
+    const done = new Map(hold.map((h) => [h["종목코드"], h]));
+    hold = PENDING.map((p) => done.get(p["종목코드"]) && done.get(p["종목코드"])["매수가"] === p["매수가"]
+      ? done.get(p["종목코드"]) : { ...p, 상태: "pending", 상태설명: "반영 중 — 가격·레벨 계산 대기" });
+  }
   const alerts = hold.filter((h) => ["stop", "near_stop", "target"].includes(h["상태"])).length;
   stat(statsBox, "보유 종목", String(hold.length));
   stat(statsBox, "확인 필요", String(alerts));
@@ -621,7 +627,7 @@ function renderMorning(statsBox) {
     left.append(el("span", `hs ${h["상태"]}`, h["상태설명"]));
     top.append(left);
     const p = el("div", `pnl ${sign(h["수익률"])}`, h["수익률"] == null ? "-" : pct(h["수익률"]));
-    p.append(el("small", null, h["평가손익"] == null ? `종가 ${num(h["종가"])}` : `${h["평가손익"] >= 0 ? "+" : ""}${num(h["평가손익"])}원`));
+    p.append(el("small", null, h["상태"] === "pending" ? "계산 중" : h["평가손익"] == null ? `종가 ${num(h["종가"])}` : `${h["평가손익"] >= 0 ? "+" : ""}${num(h["평가손익"])}원`));
     top.append(p);
     k.append(top);
     if (h["무효화"] != null) {
@@ -667,7 +673,8 @@ function renderMorning(statsBox) {
 // ── 보유 종목 편집: GitHub Actions 변수 HOLDINGS 수정 (커밋 없음, 토큰은 이 기기 브라우저에만 저장) ──
 const GH = { owner: "YoungHoSeong", repo: "kr-volume-screener", varName: "HOLDINGS", branch: "main" };
 const ghTok = {
-  get: () => { try { return localStorage.getItem("krvs_gh") || ""; } catch { return ""; } },
+  get: () => { let v = ""; try { v = localStorage.getItem("krvs_gh") || ""; } catch {} return v || DATA?.gh_token || ""; },
+  shared: () => !!DATA?.gh_token,
   set: (v) => { try { v ? localStorage.setItem("krvs_gh", v) : localStorage.removeItem("krvs_gh"); } catch {} },
 };
 
@@ -697,12 +704,35 @@ function parseHold(text) {
   return { rows, comments };
 }
 
+let PENDING = null, POLLING = false, PW = null;
+
+async function waitForRefresh() {
+  if (POLLING || !PW) return;
+  POLLING = true;
+  const before = DATA.morning?.["작성시각"] || "";
+  const banner = $("refresh") || (() => { const b = el("div", "warn"); b.id = "refresh"; $("app").insertBefore(b, $("tabs")); return b; })();
+  banner.textContent = "⏳ 보유 종목 반영 중… (보통 3~5분, 자동으로 갱신됩니다)";
+  for (let i = 0; i < 40; i++) {                    // 최대 약 13분
+    await new Promise((r) => setTimeout(r, 20000));
+    try {
+      const d = await decryptData(PW);
+      if ((d.morning?.["작성시각"] || "") !== before) {
+        PENDING = null; DATA = d; render();
+        banner.textContent = "✅ 반영됐습니다."; setTimeout(() => banner.remove(), 6000);
+        POLLING = false; return;
+      }
+    } catch {}
+  }
+  banner.textContent = "반영이 늦어지고 있습니다. 잠시 뒤 새로고침해 보세요.";
+  POLLING = false;
+}
+
 async function holdingsEditor(box) {
   const card = el("div", "card"); box.append(card);
   const msg = el("div", "msg");
   const tokWrap = el("details", "tok");
   tokWrap.append(el("summary", null, ghTok.get() ? "GitHub 토큰 (저장됨)" : "GitHub 토큰 설정 (최초 1회)"));
-  tokWrap.append(el("div", "disc", "github.com → Settings → Developer settings → Fine-grained tokens → Generate. Repository access: kr-volume-screener 만, Permissions: Variables(Read and write), Actions(Read and write). 토큰은 이 기기 브라우저에만 저장됩니다."));
+  tokWrap.append(el("div", "disc", "github.com → Settings → Developer settings → Fine-grained tokens → Generate. Repository access: kr-volume-screener 만, Permissions: Variables(Read and write), Actions(Read and write). 레포 시크릿 DASHBOARD_GH_TOKEN 에 넣으면 모든 기기에서 따로 입력할 필요가 없습니다. 여기 넣으면 이 기기에만 저장됩니다."));
   const ti = el("input"); ti.type = "password"; ti.placeholder = "github_pat_…"; ti.autocomplete = "off"; ti.value = ghTok.get();
   const tb = el("div", "btns");
   const ts = el("button", "btn", "토큰 저장"); ts.type = "button";
@@ -711,7 +741,7 @@ async function holdingsEditor(box) {
   td.onclick = () => { ghTok.set(""); ti.value = ""; msg.textContent = "토큰을 삭제했습니다."; };
   tb.append(ts, td); tokWrap.append(ti, tb);
   if (!ghTok.get()) tokWrap.open = true;
-  card.append(tokWrap);
+  if (!ghTok.shared()) card.append(tokWrap);
 
   const head = el("div", "hed hd");
   for (const t of ["종목코드", "매수가", "수량", "메모", ""]) head.append(el("span", null, t));
@@ -731,8 +761,7 @@ async function holdingsEditor(box) {
   const btns = el("div", "btns");
   const add = el("button", "btn", "+ 종목 추가"); add.type = "button"; add.onclick = () => addRow();
   const save = el("button", "btn pri", "저장"); save.type = "button";
-  const run = el("button", "btn", "저장 후 지금 반영"); run.type = "button";
-  btns.append(add, save, run); card.append(btns, msg);
+  btns.append(add, save); card.append(btns, msg);
 
   let exists = false;
   if (!ghTok.get()) msg.textContent = "토큰을 저장하면 현재 등록된 보유 종목을 불러옵니다.";
@@ -758,7 +787,7 @@ async function holdingsEditor(box) {
   };
   if (!list.children.length) addRow();
 
-  const doSave = async (dispatch) => {
+  const doSave = async () => {
     if (!ghTok.get()) { msg.textContent = "먼저 GitHub 토큰을 저장하세요."; tokWrap.open = true; return; }
     const rows = [...list.children].map((r) => r._get()).filter((r) => r.code || r.buy);
     for (const r of rows) {
@@ -769,21 +798,21 @@ async function holdingsEditor(box) {
     }
     const body = comments.join("\n") + "\n" + rows.map((r) =>
       [r.code.padStart(6, "0"), r.buy.replace(/,/g, ""), r.qty.replace(/,/g, ""), r.memo].join(",").replace(/,+$/, "")).join("\n") + "\n";
-    save.disabled = run.disabled = true; msg.textContent = "저장 중…";
+    save.disabled = true; msg.textContent = "저장 중…";
     try {
       const payload = JSON.stringify({ name: GH.varName, value: body });
       if (exists) await gh(`actions/variables/${GH.varName}`, { method: "PATCH", body: payload });
       else { await gh("actions/variables", { method: "POST", body: payload }); exists = true; }
-      msg.textContent = `저장했습니다 (${rows.length}종목). 커밋 없이 저장되며 다음 아침 브리핑부터 반영됩니다.`;
-      if (dispatch) {
-        await gh("actions/workflows/morning.yml/dispatches", { method: "POST", body: JSON.stringify({ ref: GH.branch }) });
-        msg.textContent = `저장하고 아침 브리핑을 다시 실행했습니다. 3~5분 뒤 새로고침하면 반영됩니다.`;
-      }
+      await gh("actions/workflows/morning.yml/dispatches", { method: "POST", body: JSON.stringify({ ref: GH.branch }) });
+      PENDING = rows.map((r) => ({ 종목코드: r.code.padStart(6, "0"), 매수가: Number(r.buy.replace(/,/g, "")),
+        수량: r.qty ? Number(r.qty.replace(/,/g, "")) : null, 종목명: r.memo || r.code.padStart(6, "0") }));
+      msg.textContent = `저장했습니다 (${rows.length}종목). 가격·손절 레벨을 계산 중이며, 끝나면 이 화면이 자동으로 갱신됩니다 (보통 3~5분).`;
+      waitForRefresh();
+      render();
     } catch (e) { msg.textContent = `실패: ${e.message}`; }
-    finally { save.disabled = run.disabled = false; }
+    finally { save.disabled = false; }
   };
-  save.onclick = () => doSave(false);
-  run.onclick = () => doSave(true);
+  save.onclick = () => doSave();
 }
 
 function splitBrief(src) {
@@ -969,6 +998,7 @@ async function tryLogin(pw, remember) {
   const btn = $("go"); btn.disabled = true; btn.textContent = "여는 중…"; $("err").textContent = "";
   try {
     const d = await decryptData(pw);
+    PW = pw;
     if (remember) store.set(pw);
     $("pw").value = "";
     start(d);

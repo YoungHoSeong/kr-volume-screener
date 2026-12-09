@@ -90,6 +90,7 @@ jobs:
       - name: Build encrypted site data
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          DASHBOARD_GH_TOKEN: ${{ secrets.DASHBOARD_GH_TOKEN }}    # 보유 종목 편집용, 암호화된 데이터 안에만 들어감
         run: |
           python build_site.py
           python vault.py site site/data.json site/data.enc.json
