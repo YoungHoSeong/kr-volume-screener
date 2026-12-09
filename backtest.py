@@ -132,6 +132,7 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
         "dryup": uni[(v >= cfg.d_min_value) & (c > cfg.d_chg_lower) & (c < cfg.d_chg_upper)].index,
         "reversal": uni[(v >= cfg.r_min_value) & (c > cfg.r_chg_lower) & (c < cfg.r_chg_upper)].index,
         "pullback": uni[(v >= cfg.p_min_value) & (c > cfg.chg_lower) & (c < cfg.chg_upper)].index,
+        "shot": uni[(v >= cfg.s_min_value) & (c > cfg.s_chg_lower) & (c < cfg.s_chg_upper)].index,
     }
     streak = comb.apply(S.streak_from_end, axis=1)
     sum10 = comb.sum(axis=1)
@@ -152,7 +153,7 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
         s = uni.loc[t]
         try:
             m = S.compute_metrics(hh, cfg)
-            ex = {**S.extra_metrics(hh), **S.trend_metrics(hh)}
+            ex = {**S.extra_metrics(hh), **S.trend_metrics(hh), **S.shot_metrics(hh, cfg)}
         except Exception:  # noqa: BLE001
             continue
         row = {"종목코드": t, "종목명": names.get(t, ""), "시장": s["시장"], "종가": float(hh["종가"].iloc[-1]),
@@ -174,6 +175,7 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
             "dryup": (lambda r: S.dryup_reject(r, cfg), S.score_dryup),
             "reversal": (lambda r: S.reversal_reject(r, cfg), S.score_reversal),
             "pullback": (lambda r: S.pullback_reject(r, cfg), S.score_pullback),
+            "shot": (lambda r: S.shot_reject(r, cfg), S.score_shot),
         }
         for key, (rej, sc) in checks.items():
             if t not in pre[key]:
@@ -185,7 +187,8 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
             except Exception:  # noqa: BLE001
                 continue
             out.append({"날짜": d, "전략": key, "종목코드": t, "종목명": row["종목명"], "시장": row["시장"],
-                        "총점": total, "손절가": float(row["최근20일저점"]), "신호종가": row["종가"]})
+                        "총점": total, "신호종가": row["종가"],
+                        "손절가": float(row["슈팅중간값"] if key == "shot" else row["최근20일저점"])})
     return out
 
 
@@ -365,7 +368,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         "생성시각": datetime.now().isoformat(timespec="seconds"),
         "방법": {
             "진입": "신호 다음 거래일 시가", "청산": "5/10/20 거래일째 종가",
-            "손절규칙": "20일 보유 중 신호일 기준 최근 20일 저점 이탈 시 청산(시가가 이미 아래면 시가)",
+            "손절규칙": "20일 보유 중 신호일 기준 최근 20일 저점(슈팅 전략은 장대양봉 중간값) 이탈 시 청산(시가가 이미 아래면 시가)",
             "중복제거": f"같은 전략·종목은 {DEDUP_DAYS}거래일 내 첫 신호만",
             "지수대비": "같은 구간 KOSPI/KOSDAQ 지수 수익률을 뺀 값의 평균",
             "기준선대비": "같은 날 거래대금 30억 이상 보통주 전체 평균(무작위 선택)을 뺀 값의 평균",
@@ -374,7 +377,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         "기준선": {f"{n}일": round(float(v.mean()), 4) if len(v) else None for n, v in base_ret.items()},
         "전략": {},
     }
-    for key in ("surge", "quiet", "dryup", "reversal", "pullback"):
+    for key in ("surge", "quiet", "dryup", "reversal", "pullback", "shot"):
         sub = res[res["전략"] == key] if not res.empty else res
         st = stats(sub)
         st["점수70이상"] = stats(sub[sub["총점"] >= 70]) if len(sub) else None

@@ -19,7 +19,8 @@ ORDER = [("surge", "거래량 급증", "candidates.csv"),
          ("quiet", "조용한 매집", "candidates_quiet.csv"),
          ("dryup", "거래량 고갈 후 첫 증가", "candidates_dryup.csv"),
          ("reversal", "추세 전환", "candidates_reversal.csv"),
-         ("pullback", "눌림목", "candidates_pullback.csv")]
+         ("pullback", "눌림목", "candidates_pullback.csv"),
+         ("shot", "슈팅 후 첫 눌림", "candidates_shot.csv")]
 
 CATS = [("거래량배수", "거래량 부족"), ("5일 누적", "5일 상승 과다"), ("20일 누적", "20일 상승 과다"),
         ("테마성", "테마성 급등"), ("최근 5일 내", "5일 내 급등일"), ("52주", "52주 신고가 근접"),
@@ -83,6 +84,9 @@ def key_line(k: str, r) -> str:
     if k == "reversal":
         return (f"52주고가 {r['52주고가대비']:.0%} · 120일저점 {pct(r['120일저점대비'])} · MA120 {pct(r['MA120대비'])} · "
                 f"MA20 {pct(r['MA20_기울기5'])}/5일")
+    if k == "shot":
+        return (f"{r['슈팅경과일']}일 전 {pct(r['슈팅상승률'])} 슈팅(거래량 {r['슈팅거래량배수']:.0f}배) · "
+                f"고점대비 {pct(r['슈팅후고점대비'])} · 무효화 {lv(r['무효화'])}")
     if k == "pullback":
         return (f"60일 {pct(r['수익률_60일'])} · 고점대비 {pct(r['20일고점대비'])} · MA20 {pct(r['MA20대비'])} · "
                 f"거래량 {r['거래량_5대20']:.2f}")

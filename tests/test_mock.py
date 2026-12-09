@@ -46,6 +46,12 @@ def make(kind):
         c[:] = np.concatenate([np.full(185, 8000.0), np.linspace(8000, 14000, 80), np.linspace(14000, 13000, 15)])
         c *= (1 + rng.normal(0, 0.002, n))
         v[-25:-5] = 1_300_000; v[-5:] = 700_000
+    if kind == "shot":                 # F: 긴 하락 → 8일 전 +25% 장대양봉(거래량 8배) → -10% 조정, 거래량 감소
+        c[:] = np.concatenate([np.linspace(16000, 8000, 260), np.full(11, 8000.0), [10000.0],
+                               np.linspace(10400, 9400, 8)])
+        c *= (1 + rng.normal(0, 0.001, n))
+        v[:] = 1_000_000; v[-9] = 8_000_000; v[-8:] = 1_500_000
+        o = c.copy(); o[-9] = c[-10] * 1.01
     df = pd.DataFrame({"시가": o if o is not None else c, "고가": c * 1.004, "저가": c * 0.996, "종가": c,
                        "거래량": v}, index=days)
     return df
@@ -53,11 +59,11 @@ def make(kind):
 
 H = {"000010": make("good"), "000020": make("ran"), "000030": make("low_vol"), "000040": make("newhigh"),
      "000060": make("quiet"), "000070": make("dry"), "005930": make("ref"),
-     "000080": make("rev"), "000090": make("pull")}
+     "000080": make("rev"), "000090": make("pull"), "000100": make("shot")}
 NAMES = {"000010": "좋은전자", "000020": "오른바이오", "000030": "조용화학", "000040": "신고가",
          "000050": "테스트스팩", "000055": "좋은전자우", "000060": "매집중공업", "000070": "고갈제약",
-         "005930": "삼성전자", "000080": "전환화학", "000090": "눌림전자"}
-MKT = {"KOSPI": ["000010", "000020", "000030", "000040", "000060", "005930", "000080", "000090"],
+         "005930": "삼성전자", "000080": "전환화학", "000090": "눌림전자", "000100": "슈팅오피스"}
+MKT = {"KOSPI": ["000010", "000020", "000030", "000040", "000060", "005930", "000080", "000090", "000100"],
        "KOSDAQ": ["000050", "000055", "000070"]}
 
 
@@ -115,6 +121,11 @@ def rd(f):
 
 a, b, c, e = rd("candidates.csv"), rd("candidates_quiet.csv"), rd("candidates_dryup.csv"), rd("excluded.csv")
 dd, pb, sec = rd("candidates_reversal.csv"), rd("candidates_pullback.csv"), rd("sectors.csv")
+sh = rd("candidates_shot.csv")
+print("F", sh[["종목명", "슈팅경과일", "슈팅상승률", "슈팅거래량배수", "슈팅후고점대비", "조정거래량비", "무효화", "1차저항", "총점"]].to_string() if not sh.empty else "없음")
+print("F 제외", json.loads((out / "meta.json").read_text())["전략"]["shot"]["제외요약"])
+assert "000100" in set(sh["종목코드"]), "F"
+assert sh.set_index("종목코드").at["000100", "무효화"] == sh.set_index("종목코드").at["000100", "슈팅중간값"]
 meta = json.loads((out / "meta.json").read_text())
 print("A", list(a.get("종목명", [])), "B", list(b.get("종목명", [])), "C", list(c.get("종목명", [])))
 print(e.to_string())

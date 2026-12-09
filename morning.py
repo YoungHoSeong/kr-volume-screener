@@ -27,7 +27,7 @@ RESULTS = Path("results")
 NEAR_BAND = 0.03          # 진입 참고가 ±3%
 STRAT_FILES = [("pullback", "눌림목", "candidates_pullback.csv"), ("surge", "거래량 급증", "candidates.csv"),
                ("quiet", "조용한 매집", "candidates_quiet.csv"), ("dryup", "거래량 고갈 후 첫 증가", "candidates_dryup.csv"),
-               ("reversal", "추세 전환", "candidates_reversal.csv")]
+               ("reversal", "추세 전환", "candidates_reversal.csv"), ("shot", "슈팅 후 첫 눌림", "candidates_shot.csv")]
 
 
 def log(*a):
