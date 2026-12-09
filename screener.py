@@ -813,6 +813,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                     for c in cand & set(df.index):
                         flow[c][f"{inv}_{label}"] = int(df.at[c, "순매수거래대금"])
         bgn = (base - timedelta(days=cfg.dart_lookback_days)).strftime("%Y%m%d")
+        dart_ok = dart_fail = dart_hits = 0
         for t in cand:
             r = rows[t]
             for inv in cfg.investors:
@@ -825,11 +826,18 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                 items = dart.disclosures(t, bgn, d)
             except Exception as e:  # noqa: BLE001
                 r["공시_리스크"], r["공시_목록"] = f"확인 불가({e})", ""
+                dart_fail += 1
+                print(f"  DART 조회 실패: {type(e).__name__}", file=sys.stderr)
                 continue
+            dart_ok += 1
             hits = {cat for it in items for cat, kws in DART_RISK_KEYWORDS.items()
                     if any(k in it["report_nm"] for k in kws)}
+            dart_hits += bool(hits)
             r["공시_리스크"] = ", ".join(sorted(hits))
             r["공시_목록"] = " | ".join(f"{it['rcept_dt']} {it['report_nm'].strip()}" for it in items[:10])
+
+        if dart is not None:
+            print(f"[3] DART 공시 조회 성공 {dart_ok} / 실패 {dart_fail} / 리스크 키워드 해당 {dart_hits}", file=sys.stderr)
 
     # 5) 전략별 점수
     def build(codes, scorer, tierer):
