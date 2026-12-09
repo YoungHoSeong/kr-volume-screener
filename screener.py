@@ -1090,7 +1090,11 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
             if leveler is None:                                  # 슈팅 전략은 장대양봉 중심값 기준 유지
                 try:
                     import levels as L
-                    r.update(L.candidate_levels(sanitize(hists[t]), r, cfg))
+                    hh_ = sanitize(hists[t])
+                    hc = float(hh_["종가"].iloc[-1])
+                    if abs(hc / float(r["종가"]) - 1) > 0.01:          # 일봉 소스와 KRX 종가 불일치
+                        r["데이터경고"] = (str(r.get("데이터경고") or "") + f" 종가 불일치 KRX={r['종가']:.0f} 일봉={hc:.0f}").strip()
+                    r.update(L.candidate_levels(hh_, r, cfg))
                 except Exception as e:  # noqa: BLE001
                     print(f"  레벨 재계산 실패 {t}: {type(e).__name__}", file=sys.stderr)
             try:

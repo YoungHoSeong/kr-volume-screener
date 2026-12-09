@@ -133,7 +133,7 @@ MIN_RR = 1.5   # 손익비 하한 (오닐은 손실 7~8% 대 이익 20~25%, 약 
 def candidate_levels(h: pd.DataFrame, lv: dict, cfg: S.Config) -> dict:
     """스크리너 후보용: 진입참고가를 매수가로 가정해 전문가 규칙 손절·목표로 다시 잡고 손익비를 판정"""
     entry = float(lv["진입참고"])
-    close = float(h["종가"].iloc[-1])
+    close = float(lv.get("종가") or h["종가"].iloc[-1])      # 표시 기준은 KRX 당일 종가
     ex = expert_levels(h, entry, cfg)
     stop = ex["합의_손절"]
     if stop is None or stop >= entry:                       # 진입가 아래 구조선이 없으면 오닐 -8%

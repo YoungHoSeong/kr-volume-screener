@@ -387,13 +387,15 @@ function card(c, strat) {
   if (c["무효화"] != null) {
     const lb = el("div", "lvbox");
     const lvl = (label, v, sub) => { const d = el("div", "lv"); d.append(el("span", null, label)); d.append(el("b", null, v == null ? "-" : num(v))); if (sub) d.append(el("small", null, sub)); lb.append(d); };
-    lvl("진입 참고", c["진입참고"], c["진입참고"] != null ? pct(c["진입참고"] / c["종가"] - 1) : null);
-    lvl("무효화(손절 참고)", c["무효화"], pct(c["손절폭_현재가"]));
-    lvl("1차 저항", c["1차저항"], c["저항까지_현재가"] != null ? pct(c["저항까지_현재가"]) : null);
+    const E0 = c["진입참고"], S0 = c["무효화"], T0 = c["1차저항"], C0 = c["종가"];
+    lvl("진입 참고", E0, E0 != null ? `현재가 대비 ${pct(E0 / C0 - 1)}` : null);
+    lvl("손절 참고", S0, E0 ? `진입가 대비 ${pct(S0 / E0 - 1)}` : null);
+    lvl("1차 저항", T0, T0 != null && E0 ? `진입가 대비 ${pct(T0 / E0 - 1)}` : null);
     k.append(lb);
     const rr = (x) => x == null ? "-" : `${Number(x).toFixed(1)} : 1`;
     if (c["고수조건"]) { const tg = el("div", "xtags"); String(c["고수조건"]).split(",").filter(Boolean).forEach((x) => tg.append(el("span", "tag ok", x))); k.append(tg); }
-    const rv = el("div", "rr", `손익비 — 현재가 ${rr(c["손익비_현재가"])} · 진입 참고가 ${rr(c["손익비_진입참고"])}${c["손절근거"] ? " · 손절 근거: " + c["손절근거"] : ""}`);
+    const rrE = E0 && T0 && E0 > S0 ? (T0 - E0) / (E0 - S0) : null, rrC = T0 && C0 > S0 ? (T0 - C0) / (C0 - S0) : null;
+    const rv = el("div", "rr", `손익비 = 이익폭 ÷ 손실폭 — 진입 참고가에서 사면 ${rr(rrE)} (+${E0 && T0 ? ((T0 / E0 - 1) * 100).toFixed(1) : "-"}% ÷ ${E0 ? ((1 - S0 / E0) * 100).toFixed(1) : "-"}%) · 지금 가격에서 사면 ${rr(rrC)}${c["손절근거"] ? " · 손절 근거: " + c["손절근거"] : ""}`);
     if (c["진입상태"]) k.append(el("div", String(c["진입상태"]).startsWith("대기") ? "zone wait" : "zone go",
       `${c["진입상태"]}${c["2차목표"] ? ` · 목표1 ${num(c["1차저항"])} / 목표2 ${num(c["2차목표"])}` : ""}`));
     if (c["손익비_판정"]) rv.prepend(el("span", `rrv ${String(c["손익비_판정"]).startsWith("양호") ? "good" : String(c["손익비_판정"]).startsWith("보통") ? "mid" : "bad"}`, `손익비 ${c["손익비_판정"]}`));
@@ -812,8 +814,8 @@ function renderMorning(statsBox, append = false) {
     const lb = el("div", "lvbox");
     const lvl = (label, v, sub) => { const d = el("div", "lv"); d.append(el("span", null, label)); d.append(el("b", null, v == null ? "-" : num(v))); if (sub) d.append(el("small", null, sub)); lb.append(d); };
     lvl("진입 참고", n["진입참고"], `종가 ${num(n["종가"])} (${pct(n["진입참고대비"])})`);
-    lvl("무효화", n["무효화"], pct(n["무효화"] / n["종가"] - 1));
-    lvl("1차 저항", n["1차저항"], n["1차저항"] ? pct(n["1차저항"] / n["종가"] - 1) : null);
+    lvl("손절 참고", n["무효화"], `진입가 대비 ${pct(n["무효화"] / n["진입참고"] - 1)}`);
+    lvl("1차 저항", n["1차저항"], n["1차저항"] ? `진입가 대비 ${pct(n["1차저항"] / n["진입참고"] - 1)}` : null);
     k.append(lb);
     k.append(el("div", "rr", `${n["손익비_판정"] ? "손익비 " + n["손익비_판정"] + " · " : ""}${n["손절근거"] ? "손절 근거: " + n["손절근거"] + " · " : ""}진입 참고가 기준 손익비 ${n["손익비_진입참고"] == null ? "-" : Number(n["손익비_진입참고"]).toFixed(1) + " : 1"}${n["공시_리스크"] && !String(n["공시_리스크"]).includes("확인 불가") ? " · 공시: " + n["공시_리스크"] : ""}`));
     l.append(k);
