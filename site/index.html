@@ -540,7 +540,7 @@ function renderMorning(statsBox) {
   l.append(head);
 
   l.append(el("h2", null, "보유 종목"));
-  if (!hold.length) l.append(el("div", "card empty", "등록된 보유 종목이 없습니다. 레포 시크릿 HOLDINGS 에 '종목코드,매수가,수량' 형식으로 등록하세요."));
+  if (!hold.length) l.append(el("div", "card empty", "등록된 보유 종목이 없습니다. 레포의 holdings.txt 에 '종목코드,매수가,수량' 형식으로 적으세요."));
   for (const h of hold) {
     const k = el("div", "card");
     const top = el("div", "row");

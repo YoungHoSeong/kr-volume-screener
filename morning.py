@@ -4,7 +4,7 @@
   2) 미보유 — 스크리너 후보 중 주가가 '진입 참고' 가격대 근처인 종목
   3) AI 한 줄 체크포인트 (게이트웨이 또는 Anthropic API, 선택)
 
-보유 종목은 시크릿 HOLDINGS 에만 둔다 (레포에 평문 저장 안 함). 한 줄에 한 종목:
+보유 종목은 레포의 holdings.txt (시크릿 HOLDINGS 가 있으면 그쪽 우선). 한 줄에 한 종목:
     종목코드,매수가[,수량][,메모]
     예) 475150,31200,50,SK이터닉스
 결과: results/morning/<YYYYMMDD>.json, results/morning/latest.json (results 는 암호화 보관)
@@ -170,7 +170,9 @@ def main():
         raise SystemExit("results/ 에 스크리너 결과가 없습니다.")
     base = day_dir.name
     cfg = S.Config()
-    hold = parse_holdings(os.getenv("HOLDINGS", ""))
+    text = os.getenv("HOLDINGS") or (Path("holdings.txt").read_text(encoding="utf-8")
+                                       if Path("holdings.txt").exists() else "")
+    hold = parse_holdings(text)
     log(f"[1] 기준일 {base} · 보유 {len(hold)}종목")
 
     verdicts, passed = {}, []
