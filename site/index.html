@@ -180,6 +180,7 @@
 .rtab td small{display:block;color:var(--muted,#888);margin-top:2px;line-height:1.4}.rtab td.n{white-space:pre;text-align:right;font-variant-numeric:tabular-nums}
 .rrv{display:inline-block;margin-right:6px;padding:1px 6px;border-radius:6px;font-weight:600}.rrv.good{background:rgba(34,197,94,.15);color:#22c55e}.rrv.mid{background:rgba(245,158,11,.15);color:#f59e0b}.rrv.bad{background:rgba(239,68,68,.15);color:#ef4444}
 .card.dim{opacity:.55}
+.xtags .tag.ver{background:rgba(34,197,94,.22);color:#22c55e;font-weight:700}
 .xtags{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px}.xtags .tag{font-size:11px}
 .zone{margin-top:6px;font-size:12px;padding:6px 8px;border-radius:6px}.zone.wait{background:rgba(148,163,184,.12);color:#94a3b8}.zone.go{background:rgba(34,197,94,.12);color:#22c55e}
 .nearres{display:block;margin:6px 2px 0;color:#f59e0b;font-size:12px}
@@ -362,6 +363,13 @@ function specific(g, key, c) {
   }
 }
 
+// 워크포워드 검증을 통과한 (전략, 고수 조건) 조합
+function verifiedConds(stratKey) {
+  const cs = DATA.backtest?.["조건검증"]?.[stratKey] || {};
+  return Object.entries(cs).filter(([, r]) => r["판정"] === "채택").map(([c]) => c);
+}
+const rrOk = (c) => !(c["손익비_통과"] === false || c["손익비_통과"] === "False");
+
 function card(c, strat) {
   const k = el("div", "card");
 
@@ -396,7 +404,12 @@ function card(c, strat) {
     lvl("1차 저항", T0, T0 != null && E0 ? `진입가 대비 ${pct(T0 / E0 - 1)}` : null);
     k.append(lb);
     const rr = (x) => x == null ? "-" : `${Number(x).toFixed(1)} : 1`;
-    if (c["고수조건"]) { const tg = el("div", "xtags"); String(c["고수조건"]).split(",").filter(Boolean).forEach((x) => tg.append(el("span", "tag ok", x))); k.append(tg); }
+    if (c["고수조건"]) {
+      const ver = verifiedConds(strat?.key), tg = el("div", "xtags");
+      String(c["고수조건"]).split(",").filter(Boolean).sort((a, b) => ver.includes(b) - ver.includes(a))
+        .forEach((x) => tg.append(el("span", ver.includes(x) ? "tag ver" : "tag ok", ver.includes(x) ? `${x} · 검증됨 ✓` : x)));
+      k.append(tg);
+    }
     const rrE = E0 && T0 && E0 > S0 ? (T0 - E0) / (E0 - S0) : null, rrC = T0 && C0 > S0 ? (T0 - C0) / (C0 - S0) : null;
     const rv = el("div", "rr", `손익비 = 이익폭 ÷ 손실폭 — 진입 참고가에서 사면 ${rr(rrE)} (+${E0 && T0 ? ((T0 / E0 - 1) * 100).toFixed(1) : "-"}% ÷ ${E0 ? ((1 - S0 / E0) * 100).toFixed(1) : "-"}%) · 지금 가격에서 사면 ${rr(rrC)}${c["손절근거"] ? " · 손절 근거: " + c["손절근거"] : ""}`);
     if (c["진입상태"]) k.append(el("div", String(c["진입상태"]).startsWith("대기") ? "zone wait" : "zone go",
@@ -656,7 +669,9 @@ function render() {
     e.append(document.createTextNode("이날은 이 전략의 조건을 모두 만족한 종목이 없었습니다."));
     l.append(e);
   } else {
-    for (const c of ds.candidates) {
+    const verN = (c) => { const v = verifiedConds(st.combo ? c._strat : st.key); return String(c["고수조건"] || "").split(",").filter((x) => v.includes(x)).length; };
+    const ordered = [...ds.candidates].sort((a, b) => (rrOk(b) - rrOk(a)) || (verN(b) - verN(a)));   // 손익비 통과 → 검증 조건 수 순
+    for (const c of ordered) {
       const own = st.combo ? STRATS.find((x) => x.key === c._strat) : st;
       const cd = card(c, own);
       if (st.combo) cd.insertBefore(el("div", "rr", `전략: ${own.name}`), cd.children[1]);
@@ -1210,6 +1225,24 @@ function renderBacktest(statsBox) {
     l.append(k);
   }
   renderConditionStudy(l, bt);
+  const sv = bt["슈팅_진입방식"];
+  if (sv && Object.keys(sv).length) {
+    const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+    const k = el("div", "card"); k.append(el("span", "name", "슈팅 전략 진입 방식 비교"));
+    k.append(el("div", "rr", "같은 신호·같은 목표(슈팅 후 고점), 손절 = 중심값-3%와 진입가-8% 중 가까운 값, 신호 후 10일 안 체결, 20일 보유."));
+    for (const sub of ["전체", "거래량10배 폭발 충족"]) {
+      const tb = el("table", "bt"); const hr = el("tr");
+      [sub, "체결", "승률", "평균", "평균R", "PF", "목표/손절"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+      for (const [name, v] of Object.entries(sv)) {
+        const b = v[sub]; if (!b) continue; const tr = el("tr");
+        [name, `${b["체결"]}/${b["신호"]}`, b["승률"] == null ? "-" : Math.round(b["승률"] * 100) + "%", P(b["평균수익률"]), b["평균R"] ?? "-", b["ProfitFactor"] ?? "-", `${b["목표도달"]}/${b["손절"]}`]
+          .forEach((x, i) => tr.append(el("td", i === 4 ? sign(b["평균R"]) : null, String(x))));
+        tb.append(tr);
+      }
+      const w = el("div", "btwrap"); w.append(tb); k.append(w);
+    }
+    l.append(k);
+  }
   const note = el("div", "card disc");
   note.textContent = `방법: ${Object.entries(bt["방법"] || {}).map(([a, b]) => `${a} — ${b}`).join(" / ")}`;
   l.append(note);

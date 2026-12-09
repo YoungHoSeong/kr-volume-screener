@@ -194,7 +194,8 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
             out.append({"날짜": d, "전략": key, "종목코드": t, "종목명": row["종목명"], "시장": row["시장"],
                         "총점": total, "신호종가": row["종가"],
                         "손절가": float(row["슈팅중간값"] if key == "shot" else row["최근20일저점"]),
-                        **({"대기진입가": lv["진입참고"], "대기손절가": lv["무효화"], "목표가": lv["1차저항"]}
+                        **({"대기진입가": lv["진입참고"], "대기손절가": lv["무효화"], "목표가": lv["1차저항"],
+                            "중간값": row["슈팅중간값"], "MA20": row["MA20"]}
                            if key == "shot" and (lv := S.shot_levels(row)) else {}), **flags})
     return out
 
@@ -293,6 +294,79 @@ def shot_zone(sig: pd.DataFrame, hist: dict, wait: int = 10, hold: int = 20) -> 
             "평균R": round(float(f["R"].mean()), 2) if len(f) else None,
             "목표도달": int((f["청산"] == "목표").sum()), "손절": int((f["청산"] == "손절").sum()),
             "기간만료": int((f["청산"] == "기간만료").sum())}
+
+
+def _exit(h: pd.DataFrame, k0: int, px: float, stop: float, tgt: float, hold: int):
+    out, how = float(h["종가"].iloc[k0 + hold - 1]), "기간만료"
+    for k in range(k0, k0 + hold):
+        o, hi, lo = (float(h[c].iloc[k]) for c in ("시가", "고가", "저가"))
+        if k > k0 and o <= stop:
+            return o, "손절"
+        if lo <= stop:
+            return stop, "손절"
+        if hi >= tgt:
+            return (max(o, tgt) if k > k0 else tgt), "목표"
+    return out, how
+
+
+def shot_entry_variants(sig: pd.DataFrame, hist: dict, wait: int = 10, hold: int = 20) -> dict:
+    """슈팅 전략 진입 방식 비교 (같은 신호, 같은 목표=슈팅 후 고점, 손절=중심값-3% 와 진입가-8% 중 가까운 값)
+    A 중심값 대기: 진입가 = 중심값 근처(-8% 구간 상단) 지정가
+    B 20일선 대기: 저가가 20일선 +3% 이하로 오면 체결
+    C 5일선 회복 확인: 종가가 5일선을 다시 넘은 다음날 시가
+    D 즉시: 신호 다음날 시가"""
+    rows = []
+    for _, s in sig[sig["전략"] == "shot"].iterrows():
+        if pd.isna(s.get("중간값")) or pd.isna(s.get("목표가")):
+            continue
+        h = hist[s["종목코드"]]
+        p = h.index.searchsorted(pd.Timestamp(s["날짜"]), side="right")
+        if p + wait + hold >= len(h):
+            continue
+        mid, tgt, ma20 = float(s["중간값"]), float(s["목표가"]), float(s["MA20"])
+        c = h["종가"].astype(float)
+        ma5 = c.rolling(5).mean()
+        fills = {}
+        za = float(s["대기진입가"])
+        for k in range(p, p + wait):
+            if float(h["저가"].iloc[k]) <= za:
+                fills["A 중심값 대기"] = (k, min(float(h["시가"].iloc[k]), za)); break
+        zb = ma20 * 1.03
+        for k in range(p, p + wait):
+            if zb > mid and float(h["저가"].iloc[k]) <= zb:
+                fills["B 20일선 대기"] = (k, min(float(h["시가"].iloc[k]), zb)); break
+        for k in range(p - 1, p + wait - 1):                      # 5일선 아래 → 위로 다시 올라선 날의 다음날 시가
+            if c.iloc[k] > ma5.iloc[k] and c.iloc[k - 1] <= ma5.iloc[k - 1]:
+                fills["C 5일선 회복"] = (k + 1, float(h["시가"].iloc[k + 1])); break
+        fills["D 즉시"] = (p, float(h["시가"].iloc[p]))
+        base = {"폭발": bool(s.get("조건_키움_선취매_폭발")), "20일선": bool(s.get("조건_키움_눌림_20일선"))}
+        for name in ("A 중심값 대기", "B 20일선 대기", "C 5일선 회복", "D 즉시"):
+            if name not in fills:
+                rows.append({"방식": name, "체결": False, **base}); continue
+            k0, px = fills[name]
+            stop = max(mid * 0.97, px * 0.92)
+            if px <= stop or tgt <= px:
+                rows.append({"방식": name, "체결": False, **base}); continue
+            out, how = _exit(h, k0, px, stop, tgt, hold)
+            rows.append({"방식": name, "체결": True, "수익률": out / px - 1, "R": (out - px) / (px - stop),
+                         "청산": how, **base})
+    df = pd.DataFrame(rows)
+    res = {}
+    if df.empty:
+        return res
+
+    def block(d):
+        f = d[d["체결"]]
+        return {"신호": int(len(d)), "체결": int(len(f)), "체결률": round(len(f) / len(d), 3) if len(d) else None,
+                "승률": round(float((f["수익률"] > 0).mean()), 3) if len(f) else None,
+                "평균수익률": round(float(f["수익률"].mean()), 4) if len(f) else None,
+                "평균R": round(float(f["R"].mean()), 2) if len(f) else None,
+                "ProfitFactor": round(float(f.loc[f["수익률"] > 0, "수익률"].sum() / -f.loc[f["수익률"] < 0, "수익률"].sum()), 2)
+                if len(f) and (f["수익률"] < 0).any() else None,
+                "목표도달": int((f["청산"] == "목표").sum()), "손절": int((f["청산"] == "손절").sum())}
+    for name, d in df.groupby("방식"):
+        res[name] = {"전체": block(d), "거래량10배 폭발 충족": block(d[d["폭발"]])}
+    return res
 
 
 def regime_of(res: pd.DataFrame, idx: dict) -> pd.Series:
@@ -571,6 +645,14 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         log(f"[고수 조건] 채택 {len(adopted)}건: {adopted}")
     except Exception as e:  # noqa: BLE001
         log(f"  고수 조건 검증 실패: {e!r}")
+    try:
+        sig_flags = sig.merge(res[["날짜", "전략", "종목코드"] + [c for c in res.columns if c.startswith("조건_")]],
+                              on=["날짜", "전략", "종목코드"], how="left", suffixes=("", "_r")) if "조건_키움_선취매_폭발" not in sig else sig
+        summary["슈팅_진입방식"] = shot_entry_variants(sig_flags, hist)
+        log(f"[슈팅 진입방식] " + " / ".join(f"{k}: R {v['전체']['평균R']} 승률 {v['전체']['승률']} 체결 {v['전체']['체결']}"
+                                         for k, v in summary["슈팅_진입방식"].items()))
+    except Exception as e:  # noqa: BLE001
+        log(f"  슈팅 진입방식 비교 실패: {e!r}")
     try:
         summary["슈팅_대기진입"] = shot_zone(sig, hist)
         log(f"[슈팅 대기진입] {summary['슈팅_대기진입']}")

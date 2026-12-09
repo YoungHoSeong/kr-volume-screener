@@ -36,7 +36,7 @@ FIELDS = ["종목명", "종목코드", "시장", "업종", "종가", "등락률"
           "수익률_5일", "수익률_20일", "수익률_60일", "52주고가대비", "20일고점대비", "MA배열", "MA20대비", "MA60대비",
           "MA120대비", "거래량_5대20", "외국인_당일", "기관합계_당일", "외국인_5일", "기관합계_5일", "연기금_5일",
           "개인_5일", "합산순매수_연속일", "진입참고", "무효화", "1차저항", "손절폭_현재가", "저항까지_현재가",
-          "손익비_현재가", "손익비_진입참고", "손익비_판정", "손절근거", "진입상태", "2차목표", "공시_리스크", "공시_목록", "데이터경고",
+          "손익비_현재가", "손익비_진입참고", "손익비_판정", "손절근거", "진입상태", "2차목표", "고수조건", "목표근거", "근접저항", "공시_리스크", "공시_목록", "데이터경고",
           "슈팅일", "슈팅경과일", "슈팅상승률", "슈팅거래량배수", "슈팅중간값", "슈팅후고점", "슈팅후고점대비", "조정거래량비", "감지상태",
           "슈팅거래대금", "슈팅거래대금배수", "거래대금_5대60"]
 
@@ -48,7 +48,7 @@ SYSTEM = """너는 국내 주식 퀀트 애널리스트다. 사용자가 매일 
 3. 입력의 backtest_verdicts 를 반드시 반영한다. 검증 미통과 전략에서 나온 종목은 종목명 옆에 [검증 미통과 전략] 이라고 표시하고 비중을 낮춰 다룬다.
 4. 웹 검색은 후보 종목의 최근 2주 뉴스·공시, 그리고 시장 맥락 확인에만 쓴다. 검색으로 확인한 사실은 문장 끝에 (출처명, 날짜) 를 붙인다. 확인 못 하면 '확인 불가'라고 쓴다.
 5. 거래량 급증 원인이 증자·CB 전환·블록딜·지수 리밸런싱·만기 같은 이벤트로 확인되면 반드시 경고한다.
-6. 레벨(진입참고·무효화·1차저항)은 입력값을 그대로 인용하고 '규칙 기반 참고치'라고 밝힌다. 손익비_판정이 '미달'이거나 '바로 위 저항'인 종목은 관찰 후보로 올리지 말고, 언급하더라도 손익비가 맞지 않는다고 밝힌다.
+6. 레벨(진입참고·무효화·1차저항)은 입력값을 그대로 인용하고 '규칙 기반 참고치'라고 밝힌다. '검증된_고수조건'(워크포워드 검증 통과)이 있는 종목을 우선 언급하고 그 조건명을 밝힌다. 검증 안 된 고수조건은 근거로 쓰지 않는다. 손익비_판정이 '미달'이거나 '바로 위 저항'인 종목은 관찰 후보로 올리지 말고, 언급하더라도 손익비가 맞지 않는다고 밝힌다.
 7. 한국어, 간결하게. 전문은 900자~1800자 사이.
 
 출력 형식 (정확히 지킬 것)
@@ -84,6 +84,12 @@ def build_context(d: Path) -> dict:
             verdicts = v
         except Exception as e:  # noqa: BLE001
             print(f"판정 로드 실패: {e!r}", file=sys.stderr)
+    verified = {}
+    try:
+        cs = json.loads(summ.read_text(encoding="utf-8")).get("조건검증", {}) if summ.exists() else {}
+        verified = {k: [c for c, r in rows.items() if r.get("판정") == "채택"] for k, rows in cs.items()}
+    except Exception:  # noqa: BLE001
+        pass
     cands = {}
     for key, name, f in STRATS:
         df = read(d / f)
@@ -93,7 +99,13 @@ def build_context(d: Path) -> dict:
         cols = [c for c in FIELDS if c in df.columns]
         if "손익비_통과" in df:                                  # 손익비 통과 종목 우선
             df = df.assign(_ok=df["손익비_통과"].astype(str).eq("True")).sort_values("_ok", ascending=False, kind="stable")
+        ver = verified.get(key, [])
+        if "고수조건" in df:
+            df = df.assign(_ver=df["고수조건"].fillna("").astype(str).apply(lambda z: sum(x in ver for x in z.split(","))))
+            df = df.sort_values(["_ok", "_ver"] if "_ok" in df else ["_ver"], ascending=False, kind="stable")
         rows = [{k: nz(v) for k, v in r.items()} for r in df[[c for c in cols if c in df]].head(6).to_dict("records")]
+        for r in rows:
+            r["검증된_고수조건"] = [x for x in str(r.get("고수조건") or "").split(",") if x in ver]
         cands[key] = {"이름": name, "후보수": len(df), "후보": rows}
     sec = read(d / "sectors.csv")
     sectors = []
