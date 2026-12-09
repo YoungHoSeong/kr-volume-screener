@@ -545,15 +545,16 @@ def score_pullback(r: dict) -> dict:
             "총점": trend + depth + sup + vol + flow}
 
 
-def shot_metrics(h: pd.DataFrame, cfg: Config) -> dict:
-    """최근 s_days_min~s_days_max 거래일 전의 대량 장대양봉(슈팅)과 이후 조정 상태"""
+def shot_metrics(h: pd.DataFrame, cfg: Config, days_min: int | None = None, prefix: str = "") -> dict:
+    """최근 days_min(기본 s_days_min)~s_days_max 거래일 전의 대량 장대양봉(슈팅)과 이후 조정 상태"""
+    days_min = cfg.s_days_min if days_min is None else days_min
     c, o, hi, v = h["종가"].values, h["시가"].values, h["고가"].values, h["거래량"].values
     n = len(c)
-    none = {"슈팅일": None}
+    none = {prefix + "슈팅일": None}
     if n < 140:
         return none
     ma120 = pd.Series(c).rolling(120).mean().values
-    for k in range(n - 1 - cfg.s_days_min, n - 2 - cfg.s_days_max, -1):     # 최근 슈팅 우선
+    for k in range(n - 1 - days_min, n - 2 - cfg.s_days_max, -1):     # 최근 슈팅 우선
         if k < 121:
             break
         jump = c[k] / c[k - 1] - 1
@@ -566,8 +567,10 @@ def shot_metrics(h: pd.DataFrame, cfg: Config) -> dict:
         mid = (o[k] + c[k]) / 2 if o[k] > 0 else c[k - 1] + (c[k] - c[k - 1]) / 2
         post_hi = hi[k:].max()
         post_vol = v[k + 1:].mean() if k + 1 < n else v[k]
-        return {
+        low120 = h["저가"].values[max(0, k - 120):k].min()
+        out = {
             "슈팅일": h.index[k].strftime("%Y%m%d"), "슈팅경과일": int(n - 1 - k),
+            "슈팅전_120일저점대비": round(float(c[k - 1] / low120 - 1), 4) if low120 > 0 else None,
             "슈팅상승률": round(float(jump), 4), "슈팅거래량배수": round(float(v[k] / base), 2),
             "슈팅중간값": round(float(mid)), "슈팅후고점": round(float(post_hi)),
             "슈팅후고점대비": round(float(c[-1] / post_hi - 1), 4),
@@ -578,7 +581,68 @@ def shot_metrics(h: pd.DataFrame, cfg: Config) -> dict:
             "슈팅거래대금배수": round(float(val[k] / base_val), 2) if base_val > 0 else None,
             "평균거래대금_20일": round(float(val[-20:].mean())),
         }
+        return {prefix + k2: v2 for k2, v2 in out.items()}
     return none
+
+
+def activity_metrics(h: pd.DataFrame) -> dict:
+    """요즘 움직이는지: 최근 5일 평균 거래대금 / 직전 60일 평균"""
+    val = (h["종가"] * h["거래량"]).values
+    if len(val) < 66:
+        return {"거래대금_5대60": None}
+    base = val[-65:-5].mean()
+    return {"거래대금_5대60": round(float(val[-5:].mean() / base), 2) if base > 0 else None}
+
+
+def shotwatch_eval(h: pd.DataFrame, cfg: Config) -> dict | None:
+    """바닥 슈팅 감지 (0~15일 전 슈팅). 관찰 목록용, 매수 신호 아님"""
+    m = shot_metrics(h, cfg, days_min=0)
+    if m.get("슈팅일") is None:
+        return None
+    if not m["슈팅전_MA120아래"] or (m["슈팅전_52주고가대비"] or 1) > cfg.s_pre_max_hi52 \
+            or (m["슈팅전_120일저점대비"] if m["슈팅전_120일저점대비"] is not None else 1) > 0.15:
+        return None
+    if m["슈팅거래대금"] < cfg.s_min_shot_value or (m["슈팅거래대금배수"] or 0) < cfg.s_min_value_mult \
+            or m["평균거래대금_20일"] < cfg.s_min_avg_value:
+        return None
+    close = float(h["종가"].iloc[-1])
+    if m["슈팅경과일"] == 0:
+        st = "오늘 슈팅"
+    elif close < m["슈팅중간값"]:
+        st = "장대양봉 절반 이탈(무효)"
+    elif cfg.s_pull_min <= m["슈팅후고점대비"] <= cfg.s_pull_max and m["슈팅경과일"] >= cfg.s_days_min:
+        st = "조정 중"
+    elif m["슈팅후고점대비"] > cfg.s_pull_max:
+        st = "상승 지속(조정 전)"
+    else:
+        st = "조정 과다"
+    return {**m, "감지상태": st}
+
+
+def sector_activity(rows: dict, sectors: list[dict]) -> None:
+    """업종별 요즘 움직임: 구성 종목 거래대금 증가 중앙값 + 5일 상승 종목 비율"""
+    by: dict[str, list[dict]] = {}
+    for r in rows.values():
+        if r.get("_업종키"):
+            by.setdefault(r["_업종키"], []).append(r)
+    for sec in sectors:
+        lst = by.get(f"{sec['업종']}|{sec['시장']}", [])
+        vr = [r["거래대금_5대60"] for r in lst if r.get("거래대금_5대60") is not None]
+        up = [r["수익률_5일"] > 0 for r in lst]
+        sec["표본종목수"] = len(lst)
+        sec["거래대금증가_중앙값"] = round(float(np.median(vr)), 2) if vr else None
+        sec["5일상승비율"] = round(sum(up) / len(up), 2) if up else None
+        v, b = sec["거래대금증가_중앙값"], sec["5일상승비율"]
+        if v is None or len(lst) < 3:
+            sec["활성도"] = "판단 불가"
+        elif v >= 1.3 and b >= 0.6:
+            sec["활성도"] = "요즘 활발"
+        elif v >= 1.3:
+            sec["활성도"] = "거래 증가"
+        elif v <= 0.8:
+            sec["활성도"] = "조용함"
+        else:
+            sec["활성도"] = "보통"
 
 
 def shot_reject(r: dict, cfg: Config) -> str | None:
@@ -748,6 +812,7 @@ def sector_members(rows: dict, results: dict, top: int = 8) -> list[dict]:
             "등락률": r["등락률"], "거래대금": r["거래대금"], "수익률_5일": r["수익률_5일"], "수익률_20일": r["수익률_20일"],
             "52주고가대비": r["52주고가대비"], "MA배열": r["MA배열"], "MA20대비": r.get("MA20대비"),
             "합산순매수_10일": r.get("합산순매수_10일"), "관심점수": sector_member_score(r),
+            "거래대금_5대60": r.get("거래대금_5대60"),
             "후보전략": ",".join(tags.get(t, [])), "진입참고": lv.get("진입참고"), "무효화": lv.get("무효화"),
             "1차저항": lv.get("1차저항"),
         })
@@ -838,6 +903,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                      & (universe["등락률"] > cfg.r_chg_lower) & (universe["등락률"] < cfg.r_chg_upper)]
     pre_e = universe[(universe["거래대금"] >= cfg.p_min_value)
                      & (universe["등락률"] > cfg.chg_lower) & (universe["등락률"] < cfg.chg_upper)]
+    pre_w = universe[universe["거래대금"] >= cfg.s_prefilter_value]             # 바닥 슈팅 감지 (등락률 무관)
     pre_f = universe[(universe["거래대금"] >= cfg.s_prefilter_value)
                      & (universe["등락률"] > cfg.s_chg_lower) & (universe["등락률"] < cfg.s_chg_upper)]
 
@@ -868,7 +934,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         sectors, member_of = [], {}
 
     # 3) 이력 조회 (합집합 1회)
-    targets = pre_a.index.union(pre_b.index).union(pre_c.index).union(pre_d.index).union(pre_e.index).union(pre_f.index)
+    targets = pre_a.index.union(pre_b.index).union(pre_c.index).union(pre_d.index).union(pre_e.index).union(pre_f.index).union(pre_w.index)
     rows: dict[str, dict] = {}
     for t in targets:
         s = universe.loc[t]
@@ -886,7 +952,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         try:
             h = sanitize(h)
             m = compute_metrics(h, cfg)
-            ex = {**extra_metrics(h), **trend_metrics(h), **shot_metrics(h, cfg)}
+            ex = {**extra_metrics(h), **trend_metrics(h), **shot_metrics(h, cfg), **activity_metrics(h)}
         except Exception as e:  # noqa: BLE001  종목 하나의 데이터 이상이 전체를 멈추지 않게
             print(f"  계산 오류 {t} {s['종목명']}: {e!r}", file=sys.stderr)
             if t in pre_a.index:
@@ -902,6 +968,13 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                **m, **ex}
         if abs(m["당일거래량"] - s["거래량"]) / max(s["거래량"], 1) > 0.01:
             row["데이터경고"] = f"거래량 소스 불일치 KRX={int(s['거래량'])} 네이버={m['당일거래량']}"
+        if t in pre_w.index:
+            try:
+                wv = shotwatch_eval(h, cfg)
+            except Exception:  # noqa: BLE001
+                wv = None
+            if wv:
+                row["_watch"] = wv
         key = member_of.get(t)
         row["업종"] = key.split("|")[0] if key else None
         row["_업종키"] = key
@@ -946,7 +1019,8 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
           file=sys.stderr)
 
     # 4) 수급·공시 (후보 합집합)
-    cand = set(passed_a) | set(passed_b) | set(passed_c) | set(passed_d) | set(passed_e) | set(passed_f)
+    cand = set(passed_a) | set(passed_b) | set(passed_c) | set(passed_d) | set(passed_e) | set(passed_f) \
+        | {t for t, r in rows.items() if r.get("_watch")}
     if cand:
         d5_start = tdays[-5]
         flow: dict[str, dict] = {c: {} for c in cand}
@@ -1004,6 +1078,26 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     res_d = build(passed_d, score_reversal, tier_simple)
     res_e = build(passed_e, score_pullback, tier_simple)
     res_f = build(passed_f, score_shot, tier_simple, shot_levels)
+    watch = []
+    order = {"오늘 슈팅": 0, "조정 중": 1, "상승 지속(조정 전)": 2, "조정 과다": 3, "장대양봉 절반 이탈(무효)": 4}
+    for t, r in rows.items():
+        if not r.get("_watch"):
+            continue
+        w = {k: v for k, v in r.items() if k != "_watch"}
+        w.update(r["_watch"])
+        try:
+            w.update(shot_levels(w))
+        except Exception:  # noqa: BLE001
+            pass
+        w["총점"] = 0
+        w["제안등급"] = w["감지상태"]
+        watch.append(w)
+    watch.sort(key=lambda x: (order.get(x["감지상태"], 9), -(x.get("슈팅거래대금배수") or 0)))
+    print(f"  바닥 슈팅 감지 {len(watch)}종목", file=sys.stderr)
+    try:
+        sector_activity(rows, sectors)
+    except Exception as e:  # noqa: BLE001
+        print(f"  업종 활성도 실패: {e!r}", file=sys.stderr)
 
     # 업종별 후보 수
     for sec in sectors:
@@ -1019,6 +1113,8 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         members = []
     out_dir.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(members).to_csv(out_dir / "sector_members.csv", index=False, encoding="utf-8-sig")
+    pd.DataFrame([{k: v for k, v in w.items() if not k.startswith("_")} for w in watch]).to_csv(
+        out_dir / "candidates_shotwatch.csv", index=False, encoding="utf-8-sig")
 
     _write(out_dir, d, cfg, res_a, excluded, calendar_flags(base),
            {"quiet": (res_b, rej_b), "dryup": (res_c, rej_c), "reversal": (res_d, rej_d), "pullback": (res_e, rej_e),

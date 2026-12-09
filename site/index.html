@@ -209,6 +209,8 @@ let DATA = null;
 
 function tierClass(t) {
   if (!t) return "t2";
+  if (t === "조정 중" || t === "오늘 슈팅") return "t1";
+  if (t.includes("이탈") || t.includes("과다")) return "t3";
   if (t.includes("최우선")) return "t1";
   if (t.includes("제외")) return "t3";
   return "t2";
@@ -256,10 +258,11 @@ const STRATS = [
     bars: [["추세", "점수_추세", 20], ["조정폭", "점수_조정폭", 20], ["지지 근접", "점수_지지", 20], ["거래량 감소", "점수_거래량", 20], ["수급", "점수_수급", 20]] },
   { key: "shot", name: "슈팅 후 눌림", desc: "하락 추세 끝에서 평소의 5배 넘는 거래량·거래대금(20억↑)을 동반한 장대양봉(+10%↑)이 나온 뒤 2~15일 조정 중이고, 장대양봉 절반 가격 위를 지키며 거래량이 줄어든 종목. 무효화선은 장대양봉 중간값입니다.",
     bars: [["슈팅 강도", "점수_슈팅", 25], ["거래량 폭발", "점수_거래량폭발", 15], ["조정폭", "점수_조정폭", 20], ["거래량 감소", "점수_거래량감소", 20], ["수급", "점수_수급", 20]] },
+  { key: "shotwatch", name: "바닥 슈팅 감지", watch: true, desc: "바닥권(52주 고가 70%↓, 120일선 아래, 120일 저점 15% 이내)에서 최근 15일 안에 평소의 5배 넘는 거래량·거래대금으로 +10% 이상 장대양봉이 나온 종목. 관찰 목록이며 매수 신호가 아닙니다. 조정 조건을 채우면 '슈팅 후 눌림'으로 넘어갑니다.", bars: [] },
   { key: "sectors", name: "업종 추세", desc: "업종 지수의 추세 상태. 하락→전환 시도와 상승 추세 눌림 업종을 먼저 보여줍니다.", sector: true },
   { key: "backtest", name: "검증", desc: "과거 1년 동안 각 전략 신호를 다음 날 시가에 샀다고 가정한 성과입니다. 수수료·세금·슬리피지는 빠져 있습니다.", backtest: true },
 ];
-const isStrat = (x) => !x.sector && !x.combo && !x.backtest && !x.ai && !x.morning && !x.holding;
+const isStrat = (x) => !x.sector && !x.combo && !x.backtest && !x.ai && !x.morning && !x.holding && !x.watch;
 let CUR = { date: null, strat: "holdings" };
 
 function specific(g, key, c) {
@@ -272,6 +275,15 @@ function specific(g, key, c) {
     kv(g, "10일 수익률", pct(c["수익률_10일"]));
     kv(g, "거래량 배수", `${Number(c["거래량배수"]).toFixed(2)}배`);
     kv(g, "거래대금", `${Math.round(c["거래대금"] / 1e8).toLocaleString("ko-KR")}억`);
+  } else if (key === "shotwatch") {
+    kv(g, "상태", c["감지상태"]);
+    kv(g, "슈팅", `${c["슈팅일"] ? fmtD(String(c["슈팅일"])).slice(5) : "-"} (${c["슈팅경과일"] === 0 ? "오늘" : c["슈팅경과일"] + "일 전"}) ${pct(c["슈팅상승률"])}`);
+    kv(g, "거래량 / 거래대금 배수", `${Number(c["슈팅거래량배수"]).toFixed(1)}배 / ${Number(c["슈팅거래대금배수"]).toFixed(1)}배`);
+    kv(g, "슈팅일 거래대금", `${Math.round(c["슈팅거래대금"] / 1e8).toLocaleString("ko-KR")}억 (평소 ${Math.round(c["평균거래대금_20일"] / 1e8).toLocaleString("ko-KR")}억)`);
+    kv(g, "슈팅 후 고점 대비", pct(c["슈팅후고점대비"]));
+    kv(g, "장대양봉 중간값", num(c["슈팅중간값"]));
+    kv(g, "슈팅 전 52주 고가 대비", c["슈팅전_52주고가대비"] == null ? "-" : `${Math.round(c["슈팅전_52주고가대비"] * 100)}%`);
+    kv(g, "외국인 / 기관 5일", `${eok(c["외국인_5일"])} / ${eok(c["기관합계_5일"])}`);
   } else if (key === "shot") {
     kv(g, "슈팅", `${c["슈팅일"] ? fmtD(String(c["슈팅일"])).slice(5) : "-"} (${c["슈팅경과일"]}일 전) ${pct(c["슈팅상승률"])}`);
     kv(g, "슈팅일 거래량 / 거래대금", `평균의 ${Number(c["슈팅거래량배수"]).toFixed(1)}배 / ${c["슈팅거래대금배수"] == null ? "-" : Number(c["슈팅거래대금배수"]).toFixed(1) + "배"}`);
@@ -336,10 +348,15 @@ function card(c, strat) {
   pr.append(document.createTextNode(`${num(c["종가"])}원 `));
   pr.append(el("span", sign(c["등락률"]), `${c["등락률"] >= 0 ? "+" : ""}${Number(c["등락률"]).toFixed(2)}%`));
   left.append(pr);
+  const act = c["거래대금_5대60"];
+  if (act != null && act >= 1.5) left.append(el("span", "tag ok", `요즘 거래 활발 ×${Number(act).toFixed(1)}`));
+  else if (act != null && act <= 0.7) left.append(el("span", "tag watch", `요즘 거래 한산 ×${Number(act).toFixed(1)}`));
   top.append(left);
-  const sc = el("div", "score", String(c["총점"]));
-  sc.append(el("small", null, " /100"));
-  top.append(sc);
+  if (!strat.watch) {
+    const sc = el("div", "score", String(c["총점"]));
+    sc.append(el("small", null, " /100"));
+    top.append(sc);
+  }
   k.append(top);
 
   if (c["무효화"] != null) {
@@ -425,11 +442,15 @@ function sectorCard(r) {
   head.append(el("span", "nm", r["업종"]));
   head.append(el("span", "code", `${r["시장"]} · ${r["구성종목수"] ?? "-"}종목`));
   k.append(head);
-  k.append(el("span", `st s${SEC_ORDER[r["상태"]] ?? 3}`, r["상태"]));
+  const stw = el("div"); stw.style.justifySelf = "end";
+  stw.append(el("span", `st s${SEC_ORDER[r["상태"]] ?? 3}`, r["상태"]));
+  if (r["활성도"] === "요즘 활발" || r["활성도"] === "거래 증가") { const a = el("span", "tag ok", r["활성도"]); a.style.marginLeft = "4px"; stw.append(a); }
+  k.append(stw);
   const g = el("dl", "grid");
   g.style.gridColumn = "1 / -1";
   kv(g, "당일 / 5일 / 20일", `${pct(r["등락률_당일"])} / ${pct(r["수익률_5일"])} / ${pct(r["수익률_20일"])}`, sign(r["수익률_20일"]));
   kv(g, "시장 대비 20일", pct(r["시장대비_20일"]), sign(r["시장대비_20일"]));
+  if (r["활성도"]) kv(g, "요즘 움직임", `${r["활성도"]}${r["거래대금증가_중앙값"] != null ? ` · 거래대금 ×${Number(r["거래대금증가_중앙값"]).toFixed(1)}` : ""}${r["5일상승비율"] != null ? ` · 5일 상승 ${Math.round(r["5일상승비율"] * 100)}%` : ""}`);
   kv(g, "MA20 기울기 (5일)", pct(r["MA20_기울기5"]));
   kv(g, "MA60 / MA120 대비", `${pct(r["MA60대비"])} / ${pct(r["MA120대비"])}`);
   kv(g, "52주 고가 대비", r["52주고가대비"] == null ? "-" : `${(r["52주고가대비"] * 100).toFixed(0)}%`);
@@ -472,7 +493,7 @@ function memberList(members) {
     if (!strats.length) tags.append(el("span", "tag watch", "관심 종목(미검증)"));
     it.append(tags);
     it.append(el("div", "ln", `${m["종목코드"]} · ${num(m["종가"])}원 ${m["등락률"] >= 0 ? "+" : ""}${Number(m["등락률"]).toFixed(2)}% · 5일 ${pct(m["수익률_5일"])} · 20일 ${pct(m["수익률_20일"])}`));
-    it.append(el("div", "ln", `${m["MA배열"]} · MA20 ${pct(m["MA20대비"])} · 52주고가 ${m["52주고가대비"] == null ? "-" : Math.round(m["52주고가대비"] * 100) + "%"} · 외+기 10일 ${eok(m["합산순매수_10일"])}`));
+    it.append(el("div", "ln", `${m["MA배열"]} · 거래대금 ×${m["거래대금_5대60"] == null ? "-" : Number(m["거래대금_5대60"]).toFixed(1)} · MA20 ${pct(m["MA20대비"])} · 52주고가 ${m["52주고가대비"] == null ? "-" : Math.round(m["52주고가대비"] * 100) + "%"} · 외+기 10일 ${eok(m["합산순매수_10일"])}`));
     if (m["무효화"] != null) it.append(el("div", "ln", `참고 레벨 — 진입 ${num(m["진입참고"])} · 무효화 ${num(m["무효화"])} · 저항 ${m["1차저항"] == null ? "-" : num(m["1차저항"])}`));
     box.append(it);
   }

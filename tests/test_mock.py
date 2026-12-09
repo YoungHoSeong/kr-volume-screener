@@ -125,6 +125,10 @@ sh = rd("candidates_shot.csv")
 print("F", sh[["종목명", "슈팅경과일", "슈팅상승률", "슈팅거래량배수", "슈팅후고점대비", "조정거래량비", "무효화", "1차저항", "총점"]].to_string() if not sh.empty else "없음")
 print("F 제외", json.loads((out / "meta.json").read_text())["전략"]["shot"]["제외요약"])
 assert "000100" in set(sh["종목코드"]), "F"
+sw = rd("candidates_shotwatch.csv")
+print("W", sw[["종목명", "감지상태", "슈팅경과일"]].to_string() if not sw.empty else "없음")
+assert "000100" in set(sw["종목코드"]), "watch"
+secs = rd("sectors.csv"); print(secs[["업종", "활성도", "거래대금증가_중앙값", "5일상승비율"]].to_string())
 assert sh.set_index("종목코드").at["000100", "무효화"] == sh.set_index("종목코드").at["000100", "슈팅중간값"]
 meta = json.loads((out / "meta.json").read_text())
 print("A", list(a.get("종목명", [])), "B", list(b.get("종목명", [])), "C", list(c.get("종목명", [])))

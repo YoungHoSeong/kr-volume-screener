@@ -42,7 +42,7 @@ def read_csv(p: Path) -> pd.DataFrame:
 
 STRATS = [("surge", "candidates.csv"), ("quiet", "candidates_quiet.csv"), ("dryup", "candidates_dryup.csv"),
           ("reversal", "candidates_reversal.csv"), ("pullback", "candidates_pullback.csv"),
-          ("shot", "candidates_shot.csv")]
+          ("shot", "candidates_shot.csv"), ("shotwatch", "candidates_shotwatch.csv")]
 
 
 def records(df: pd.DataFrame) -> list[dict]:

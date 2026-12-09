@@ -29,14 +29,16 @@ GW_TIMEOUT = 130                                          # 게이트웨이 앞�
 
 STRATS = [("pullback", "눌림목", "candidates_pullback.csv"), ("surge", "거래량 급증", "candidates.csv"),
           ("quiet", "조용한 매집", "candidates_quiet.csv"), ("dryup", "거래량 고갈 후 첫 증가", "candidates_dryup.csv"),
-          ("reversal", "추세 전환", "candidates_reversal.csv"), ("shot", "슈팅 후 첫 눌림", "candidates_shot.csv")]
+          ("reversal", "추세 전환", "candidates_reversal.csv"), ("shot", "슈팅 후 첫 눌림", "candidates_shot.csv"),
+          ("shotwatch", "바닥 슈팅 감지(관찰 목록)", "candidates_shotwatch.csv")]
 
 FIELDS = ["종목명", "종목코드", "시장", "업종", "종가", "등락률", "총점", "제안등급", "거래대금", "거래량배수",
           "수익률_5일", "수익률_20일", "수익률_60일", "52주고가대비", "20일고점대비", "MA배열", "MA20대비", "MA60대비",
           "MA120대비", "거래량_5대20", "외국인_당일", "기관합계_당일", "외국인_5일", "기관합계_5일", "연기금_5일",
           "개인_5일", "합산순매수_연속일", "진입참고", "무효화", "1차저항", "손절폭_현재가", "저항까지_현재가",
           "손익비_현재가", "손익비_진입참고", "공시_리스크", "공시_목록", "데이터경고",
-          "슈팅일", "슈팅경과일", "슈팅상승률", "슈팅거래량배수", "슈팅중간값", "슈팅후고점", "슈팅후고점대비", "조정거래량비"]
+          "슈팅일", "슈팅경과일", "슈팅상승률", "슈팅거래량배수", "슈팅중간값", "슈팅후고점", "슈팅후고점대비", "조정거래량비", "감지상태",
+          "슈팅거래대금", "슈팅거래대금배수", "거래대금_5대60"]
 
 SYSTEM = """너는 국내 주식 퀀트 애널리스트다. 사용자가 매일 받아보는 스크리닝 브리핑을 쓴다.
 
@@ -94,7 +96,8 @@ def build_context(d: Path) -> dict:
     sec = read(d / "sectors.csv")
     sectors = []
     if not sec.empty:
-        cols = [c for c in ["업종", "시장", "상태", "수익률_5일", "수익률_20일", "시장대비_20일", "52주고가대비"] if c in sec]
+        cols = [c for c in ["업종", "시장", "상태", "활성도", "거래대금증가_중앙값", "5일상승비율", "수익률_5일", "수익률_20일",
+                            "시장대비_20일", "52주고가대비"] if c in sec]
         sectors = [{k: nz(v) for k, v in r.items()} for r in sec[cols].to_dict("records")]
     return {
         "기준일": meta["기준일"],
