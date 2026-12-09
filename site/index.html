@@ -757,7 +757,7 @@ async function waitForRefresh() {
   POLLING = true; render();
   const before = DATA.morning?.["작성시각"] || "";
   const banner = $("refresh") || (() => { const b = el("div", "warn"); b.id = "refresh"; $("app").insertBefore(b, $("tabs")); return b; })();
-  banner.textContent = "⏳ 현재가·보유 종목 반영 중… (보통 3~5분, 자동으로 갱신됩니다)";
+  banner.textContent = "⏳ 현재가·보유 종목 반영 중… (보통 1~2분, 자동으로 갱신됩니다)";
   for (let i = 0; i < 40; i++) {                    // 최대 약 13분
     await new Promise((r) => setTimeout(r, 15000));
     try {
@@ -853,7 +853,7 @@ async function holdingsEditor(box) {
       await gh("actions/workflows/morning.yml/dispatches", { method: "POST", body: JSON.stringify({ ref: GH.branch }) });
       PENDING = rows.map((r) => ({ 종목코드: r.code.padStart(6, "0"), 매수가: Number(r.buy.replace(/,/g, "")),
         수량: r.qty ? Number(r.qty.replace(/,/g, "")) : null, 종목명: r.memo || r.code.padStart(6, "0") }));
-      msg.textContent = `저장했습니다 (${rows.length}종목). 가격·손절 레벨을 계산 중이며, 끝나면 이 화면이 자동으로 갱신됩니다 (보통 3~5분).`;
+      msg.textContent = `저장했습니다 (${rows.length}종목). 가격·손절 레벨을 계산 중이며, 끝나면 이 화면이 자동으로 갱신됩니다 (보통 1~2분).`;
       waitForRefresh();
       render();
     } catch (e) { msg.textContent = `실패: ${e.message}`; }

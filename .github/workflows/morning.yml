@@ -18,6 +18,9 @@ jobs:
   morning:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
 
@@ -61,34 +64,14 @@ jobs:
           git pull --rebase -q || true
           git push
 
-  build-site:
-    needs: morning
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-
-      - run: pip install -r requirements.txt
-
-      - name: Restore encrypted results
+      - name: Build encrypted site data             # 한 잡에서 계산·빌드·배포 (가상머신·설치 1회로 단축)
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
-        run: python vault.py unpack results.enc results
-
-      - name: Build encrypted site data
-        env:
-          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
-          DASHBOARD_GH_TOKEN: ${{ secrets.DASHBOARD_GH_TOKEN }}    # 보유 종목 편집용, 암호화된 데이터 안에만 들어감
+          DASHBOARD_GH_TOKEN: ${{ secrets.DASHBOARD_GH_TOKEN }}
         run: |
           python build_site.py
           python vault.py site site/data.json site/data.enc.json
-          test ! -e site/data.json                               # 평문 데이터가 배포되지 않게
+          test ! -e site/data.json
 
       - uses: actions/configure-pages@v5
 
@@ -96,12 +79,5 @@ jobs:
         with:
           path: site
 
-  deploy:
-    needs: build-site
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
       - id: deployment
         uses: actions/deploy-pages@v4
