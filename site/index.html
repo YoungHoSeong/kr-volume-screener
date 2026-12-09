@@ -91,7 +91,15 @@
   .pnl { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: right; }
   .pnl small { display: block; font-size: 12px; font-weight: 500; color: var(--sub); }
   .ai { white-space: pre-wrap; font-size: 14px; }
-  .hed { display: grid; grid-template-columns: 1.2fr 1.2fr .8fr 1.2fr auto; gap: 6px; align-items: center; margin: 6px 0; }
+  .hed { display: grid; grid-template-columns: 1.6fr 1fr .7fr 1fr auto; gap: 6px; align-items: start; margin: 6px 0; position: relative; }
+  .ac { position: relative; }
+  .ac .dd { position: absolute; z-index: 20; left: 0; top: 100%; margin-top: 2px; width: min(78vw, 320px); max-height: 260px; overflow-y: auto;
+    background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+  .ac .dd button { display: flex; justify-content: space-between; gap: 8px; width: 100%; text-align: left; font: inherit; font-size: 14px;
+    padding: 9px 10px; border: 0; background: none; color: var(--ink); cursor: pointer; }
+  .ac .dd button:hover, .ac .dd button:focus { background: var(--bar); }
+  .ac .dd small { color: var(--sub); white-space: nowrap; }
+  .ac .nm3 { font-size: 11px; color: var(--sub); margin: 2px 2px 0; min-height: 14px; }
   .hed input, .tok input { font: inherit; font-size: 15px; padding: 8px; border-radius: 8px; border: 1px solid var(--line);
     background: var(--bg); color: var(--ink); width: 100%; min-width: 0; }
   .hed .x { border: 0; background: none; color: var(--sub); font-size: 18px; cursor: pointer; padding: 4px 6px; }
@@ -830,6 +838,21 @@ async function waitForRefresh() {
   POLLING = false; render();
 }
 
+function tickerByCode(code) { return (DATA.tickers || []).find((t) => t[0] === code) || null; }
+function searchTickers(q) {
+  q = String(q || "").trim().toUpperCase();
+  if (!q) return [];
+  const list = DATA.tickers || [];
+  const starts = [], contains = [];
+  for (const t of list) {
+    const name = String(t[1]).toUpperCase();
+    if (t[0].startsWith(q) || name.startsWith(q)) starts.push(t);
+    else if (name.includes(q)) contains.push(t);
+    if (starts.length >= 8) break;
+  }
+  return starts.concat(contains).slice(0, 8);
+}
+
 async function holdingsEditor(box) {
   const card = el("div", "card"); box.append(card);
   const msg = el("div", "msg");
@@ -847,7 +870,7 @@ async function holdingsEditor(box) {
   if (!ghTok.shared()) card.append(tokWrap);
 
   const head = el("div", "hed hd");
-  for (const t of ["종목코드", "매수가", "수량", "메모", ""]) head.append(el("span", null, t));
+  for (const t of ["종목 (이름·코드)", "매수가", "수량", "메모", ""]) head.append(el("span", null, t));
   const list = el("div");
   card.append(head, list);
   let comments = ["# 보유 종목 — 한 줄에 하나: 종목코드,매수가,수량,메모   (수량·메모는 생략 가능, # 뒤는 주석)"];
@@ -855,9 +878,33 @@ async function holdingsEditor(box) {
   const addRow = (r = { code: "", buy: "", qty: "", memo: "" }) => {
     const row = el("div", "hed");
     const mk = (v, ph, mode) => { const i = el("input"); i.value = v; i.placeholder = ph; if (mode) i.inputMode = mode; return i; };
-    const c = mk(r.code, "005930", "numeric"), b = mk(r.buy, "71000", "decimal"), q = mk(r.qty, "10", "decimal"), m = mk(r.memo, "메모");
+    const c = mk(r.code, "삼성전자 / 005930"), b = mk(r.buy, "71000", "decimal"), q = mk(r.qty, "10", "decimal"), m = mk(r.memo, "메모");
+    const ac = el("div", "ac"); const dd = el("div", "dd hidden"); const nm = el("div", "nm3");
+    let code = (r.code || "").padStart(r.code ? 6 : 0, "0");
+    const showName = () => { const t = tickerByCode(code); nm.textContent = t ? `${t[1]} · ${t[0]} · ${t[2]}` : (code ? code : ""); };
+    if (code) { const t = tickerByCode(code); if (t) c.value = t[1]; }
+    showName();
+    c.addEventListener("input", () => {
+      code = /^[0-9A-Z]{6}$/.test(c.value.trim().toUpperCase()) ? c.value.trim().toUpperCase() : "";
+      showName();
+      const hits = searchTickers(c.value);
+      dd.replaceChildren();
+      for (const t of hits) {
+        const o = el("button", null, t[1]); o.type = "button"; o.append(el("small", null, `${t[0]} · ${t[2]}`));
+        o.addEventListener("mousedown", (e) => e.preventDefault());
+        o.addEventListener("click", () => { code = t[0]; c.value = t[1]; if (!m.value) m.value = t[1].replace(/[,#]/g, " "); showName(); dd.classList.add("hidden"); b.focus(); });
+        dd.append(o);
+      }
+      dd.classList.toggle("hidden", !hits.length);
+    });
+    c.addEventListener("blur", () => setTimeout(() => dd.classList.add("hidden"), 150));
+    ac.append(c, dd, nm);
     const x = el("button", "x", "×"); x.type = "button"; x.title = "삭제"; x.onclick = () => row.remove();
-    row.append(c, b, q, m, x); row._get = () => ({ code: c.value.trim(), buy: b.value.trim(), qty: q.value.trim(), memo: m.value.trim() });
+    row.append(ac, b, q, m, x);
+    row._get = () => {
+      if (!code) { const exact = (DATA.tickers || []).find((t) => t[1] === c.value.trim()); if (exact) code = exact[0]; }
+      return { code: code || c.value.trim(), buy: b.value.trim(), qty: q.value.trim(), memo: m.value.trim() };
+    };
     list.append(row);
   };
 
@@ -894,7 +941,7 @@ async function holdingsEditor(box) {
     if (!ghTok.get()) { msg.textContent = "먼저 GitHub 토큰을 저장하세요."; tokWrap.open = true; return; }
     const rows = [...list.children].map((r) => r._get()).filter((r) => r.code || r.buy);
     for (const r of rows) {
-      if (!/^[0-9A-Z]{6}$/.test(r.code.padStart(6, "0"))) { msg.textContent = `종목코드 확인: ${r.code}`; return; }
+      if (!/^[0-9A-Z]{6}$/.test(r.code.padStart(6, "0"))) { msg.textContent = `종목을 목록에서 골라주세요: ${r.code}`; return; }
       if (!(Number(r.buy.replace(/,/g, "")) > 0)) { msg.textContent = `매수가 확인: ${r.code}`; return; }
       if (r.qty && !(Number(r.qty.replace(/,/g, "")) > 0)) { msg.textContent = `수량 확인: ${r.code}`; return; }
       if (r.memo.includes(",") || r.memo.includes("#")) { msg.textContent = `메모에는 쉼표·# 를 쓸 수 없습니다: ${r.code}`; return; }

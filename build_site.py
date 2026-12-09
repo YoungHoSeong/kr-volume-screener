@@ -49,6 +49,27 @@ def records(df: pd.DataFrame) -> list[dict]:
     return [{k: clean(v) for k, v in row.items()} for row in df.to_dict("records")]
 
 
+def load_tickers() -> list:
+    """보유 종목 검색용 [코드, 이름, 시장] 목록: 최신 결과의 tickers.csv, 없으면 pykrx 로 조회"""
+    for d in sorted((p for p in RESULTS.iterdir() if p.is_dir() and re.fullmatch(r"\d{8}", p.name)), reverse=True):
+        f = d / "tickers.csv"
+        if f.exists():
+            df = pd.read_csv(f, dtype={"종목코드": str})
+            return df[["종목코드", "종목명", "시장"]].values.tolist()
+    if not (os.getenv("KRX_ID") and os.getenv("KRX_PW")):
+        return []
+    try:
+        from pykrx import stock
+        out = []
+        for mkt in ("KOSPI", "KOSDAQ"):
+            for t in stock.get_market_ticker_list(market=mkt):
+                out.append([t, stock.get_market_ticker_name(t), mkt])
+        return out
+    except Exception as e:  # noqa: BLE001
+        print(f"종목 목록 조회 실패: {e!r}")
+        return []
+
+
 def verdicts(sig_path: Path, bt: dict):
     """20일 기준선 대비 초과수익과 월별 일관성으로 전략별 판정"""
     msgs, monthly, passed = {}, {}, []
@@ -110,12 +131,13 @@ def main():
     if backtest:
         backtest["판정"], backtest["월별양수비율"], backtest["통과"] = verdicts(RESULTS / "backtest" / "signals.csv", backtest)
     gh_token = os.getenv("DASHBOARD_GH_TOKEN") or None   # vault.py site 단계에서 통째로 암호화됨
+    tickers = load_tickers()
     mp = RESULTS / "morning" / "latest.json"
     morning = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
     (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "morning": morning,
-                                                "gh_token": gh_token},
+                                                "gh_token": gh_token, "tickers": tickers},
                                                ensure_ascii=False), encoding="utf-8")
-    print(f"site/data.json: {len(days)}일")
+    print(f"site/data.json: {len(days)}일 · 종목 목록 {len(tickers)}개")
 
 
 if __name__ == "__main__":

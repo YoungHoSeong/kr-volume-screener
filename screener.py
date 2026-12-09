@@ -1113,6 +1113,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         members = []
     out_dir.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(members).to_csv(out_dir / "sector_members.csv", index=False, encoding="utf-8-sig")
+    snap[["종목명", "시장"]].reset_index().to_csv(out_dir / "tickers.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame([{k: v for k, v in w.items() if not k.startswith("_")} for w in watch]).to_csv(
         out_dir / "candidates_shotwatch.csv", index=False, encoding="utf-8-sig")
 

@@ -91,8 +91,11 @@ jobs:
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
           DASHBOARD_GH_TOKEN: ${{ secrets.DASHBOARD_GH_TOKEN }}    # 보유 종목 편집용, 암호화된 데이터 안에만 들어감
+          KRX_ID: ${{ secrets.KRX_ID }}                            # 종목 목록이 없을 때 조회용
+          KRX_PW: ${{ secrets.KRX_PW }}
         run: |
-          python build_site.py
+          set -o pipefail
+          python build_site.py 2>&1 | sed '/로그인 ID/d'
           python vault.py site site/data.json site/data.enc.json
           test ! -e site/data.json                               # 평문 데이터가 배포되지 않게
 

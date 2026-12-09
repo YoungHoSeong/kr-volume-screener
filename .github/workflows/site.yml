@@ -41,8 +41,11 @@ jobs:
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
           DASHBOARD_GH_TOKEN: ${{ secrets.DASHBOARD_GH_TOKEN }}
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
         run: |
-          python build_site.py
+          set -o pipefail
+          python build_site.py 2>&1 | sed '/로그인 ID/d'
           python vault.py site site/data.json site/data.enc.json
           test ! -e site/data.json
 
