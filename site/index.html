@@ -994,7 +994,7 @@ function start(d) {
   const sel = $("date"); sel.replaceChildren();
   for (const day of d.days) {
     const n = STRATS.filter(isStrat).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
-    const o = el("option", null, `${fmtD(day.date)} · ${n}종목`);
+    const o = el("option", null, `${fmtD(day.date)} 종가 스크리닝 · ${n}종목`);
     o.value = day.date; sel.append(o);
   }
   const q = new URLSearchParams(location.search);
@@ -1003,7 +1003,14 @@ function start(d) {
   if (STRATS.some((x) => x.key === q.get("s"))) CUR.strat = q.get("s");
   else if (!d.morning) CUR.strat = d.days.find((x) => x.date === CUR.date)?.ai_brief ? "ai" : "combo";
   if (!CUR.date) { $("list").append(el("div", "card empty", "아직 결과가 없습니다.")); return; }
-  sel.value = CUR.date; render();
+  sel.value = CUR.date;
+  const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10).replace(/-/g, "");
+  if (d.days[0] && d.days[0].date < today && !$("nexthint")) {
+    const h = el("div", "sub"); h.id = "nexthint";
+    h.textContent = `오늘(${today.slice(4, 6)}/${today.slice(6)}) 스크리닝은 장 마감 후 수급이 확정되는 18:30 이후 추가됩니다. 보유 종목은 '현재가 갱신'으로 장중 가격을 볼 수 있습니다.`;
+    sel.insertAdjacentElement("afterend", h);
+  }
+  render();
   sel.onchange = () => { CUR.date = sel.value; sync(); render(); };
 }
 
