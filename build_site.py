@@ -95,10 +95,12 @@ def main():
                 else (strat_meta.get(key, {}).get("제외요약") or {}),
             }
         ai = d / "ai_brief.md"
+        smp = d / "sector_members.csv"
         sp = d / "sectors.csv"
         days.append({"date": d.name, "meta": meta, "strategies": strategies,
                      "sectors": records(read_csv(sp)) if sp.exists() else None,
-                     "ai_brief": ai.read_text(encoding="utf-8") if ai.exists() else None})
+                     "ai_brief": ai.read_text(encoding="utf-8") if ai.exists() else None,
+                     "sector_members": records(read_csv(smp)) if smp.exists() else None})
     SITE.mkdir(exist_ok=True)
     kst = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
     bt_path = RESULTS / "backtest" / "summary.json"

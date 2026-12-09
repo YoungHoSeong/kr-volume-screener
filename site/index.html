@@ -106,6 +106,17 @@
   .aibox { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px dashed var(--line); }
   .aibox .lbl { font-size: 11px; font-weight: 700; color: var(--accent); margin-bottom: 2px; }
   .aibox .md p, .aibox .md li { font-size: 13.5px; }
+  .sec { cursor: pointer; }
+  .sec .more { grid-column: 1 / -1; color: var(--accent); font-size: 13px; margin-top: 6px; }
+  .mlist { grid-column: 1 / -1; margin-top: 8px; display: grid; gap: 8px; cursor: default; }
+  .mi { border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
+  .mi .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .mi .nm2 { font-weight: 700; }
+  .mi .sc { font-size: 12px; color: var(--sub); white-space: nowrap; }
+  .mi .ln { font-size: 12.5px; color: var(--sub); margin-top: 3px; font-variant-numeric: tabular-nums; }
+  .tag { display: inline-block; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 999px; margin-right: 4px; }
+  .tag.ok { color: var(--t1); background: var(--t1-bg); } .tag.no { color: var(--t3); background: var(--t3-bg); }
+  .tag.watch { color: var(--sub); background: var(--bar); }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 10px 0;
   }
@@ -412,7 +423,47 @@ function sectorCard(r) {
   k.append(g);
   const picks = STRATS.filter((x) => isStrat(x) && r[`후보_${x.key}`] > 0).map((x) => `${x.name} ${r[`후보_${x.key}`]}`);
   if (picks.length) k.append(el("div", "meta", `이 업종 후보: ${picks.join(" · ")}`));
+  const day = DATA.days.find((d) => d.date === CUR.date);
+  const members = (day?.sector_members || []).filter((m) => m["업종키"] === `${r["업종"]}|${r["시장"]}`);
+  if (day?.sector_members) {
+    const more = el("div", "more", members.length ? `▶ 관련 종목 ${members.length}개 보기` : "관련 종목 없음 (거래대금 30억 이상 종목 없음)");
+    k.append(more);
+    let open = false, box = null;
+    k.addEventListener("click", (e) => {
+      if (!members.length || e.target.closest(".mlist")) return;
+      open = !open;
+      more.textContent = `${open ? "▼" : "▶"} 관련 종목 ${members.length}개 ${open ? "접기" : "보기"}`;
+      if (open) { box = memberList(members); k.append(box); } else if (box) box.remove();
+    });
+  }
   return k;
+}
+
+function memberList(members) {
+  const box = el("div", "mlist");
+  const passed = DATA.backtest?.["통과"] || [];
+  for (const m of members) {
+    const it = el("div", "mi");
+    const top = el("div", "top");
+    const nm = el("span", "nm2", m["종목명"]);
+    top.append(nm);
+    top.append(el("span", "sc", `관심 ${m["관심점수"]}/7`));
+    it.append(top);
+    const tags = el("div");
+    const strats = String(m["후보전략"] || "").split(",").filter(Boolean);
+    for (const k of strats) {
+      const st = STRATS.find((x) => x.key === k);
+      tags.append(el("span", `tag ${passed.includes(k) ? "ok" : "no"}`, `${st ? st.name : k}${passed.includes(k) ? " ✓" : ""}`));
+    }
+    if (!strats.length) tags.append(el("span", "tag watch", "관심 종목(미검증)"));
+    it.append(tags);
+    it.append(el("div", "ln", `${m["종목코드"]} · ${num(m["종가"])}원 ${m["등락률"] >= 0 ? "+" : ""}${Number(m["등락률"]).toFixed(2)}% · 5일 ${pct(m["수익률_5일"])} · 20일 ${pct(m["수익률_20일"])}`));
+    it.append(el("div", "ln", `${m["MA배열"]} · MA20 ${pct(m["MA20대비"])} · 52주고가 ${m["52주고가대비"] == null ? "-" : Math.round(m["52주고가대비"] * 100) + "%"} · 외+기 10일 ${eok(m["합산순매수_10일"])}`));
+    if (m["무효화"] != null) it.append(el("div", "ln", `참고 레벨 — 진입 ${num(m["진입참고"])} · 무효화 ${num(m["무효화"])} · 저항 ${m["1차저항"] == null ? "-" : num(m["1차저항"])}`));
+    box.append(it);
+  }
+  box.append(el("div", "disc", "관심 점수: 정배열 2, MA20 위 1, MA20 상승 1, 20일 수익률 플러스 1, 외국인+기관 10일 순매수 1, 저점 상승 1. 백테스트하지 않은 규칙이며 투자 권유가 아닙니다."));
+  return box;
 }
 
 function renderTabs(day) {

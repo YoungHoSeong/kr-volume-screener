@@ -616,6 +616,48 @@ def price_levels(r: dict) -> dict:
     return out
 
 
+def sector_member_score(r: dict) -> int:
+    """업종 내 관심 종목 정렬용 규칙 점수 (0~7, 백테스트 안 됨)"""
+    sc = 0
+    sc += 2 if r.get("MA배열") == "정배열" else 0
+    sc += 1 if r["종가"] >= r["MA20"] else 0
+    sc += 1 if (r.get("MA20_기울기5") or 0) > 0 else 0
+    sc += 1 if r["수익률_20일"] > 0 else 0
+    sc += 1 if (r.get("합산순매수_10일") or 0) > 0 else 0
+    sc += 1 if r.get("저점상승여부") else 0
+    return sc
+
+
+def sector_members(rows: dict, results: dict, top: int = 8) -> list[dict]:
+    """업종별(업종키) 거래대금 30억↑ 종목 중 관심 점수 상위 + 스크리너 후보 표시"""
+    tags: dict[str, list[str]] = {}
+    for key, res in results.items():
+        for r in res:
+            tags.setdefault(r["종목코드"], []).append(key)
+    by: dict[str, list[dict]] = {}
+    for t, r in rows.items():
+        k = r.get("_업종키")
+        if not k or r["거래대금"] < 3_000_000_000:
+            continue
+        try:
+            lv = price_levels(r)
+        except Exception:  # noqa: BLE001
+            lv = {}
+        by.setdefault(k, []).append({
+            "업종키": k, "종목코드": t, "종목명": r["종목명"], "시장": r["시장"], "종가": r["종가"],
+            "등락률": r["등락률"], "거래대금": r["거래대금"], "수익률_5일": r["수익률_5일"], "수익률_20일": r["수익률_20일"],
+            "52주고가대비": r["52주고가대비"], "MA배열": r["MA배열"], "MA20대비": r.get("MA20대비"),
+            "합산순매수_10일": r.get("합산순매수_10일"), "관심점수": sector_member_score(r),
+            "후보전략": ",".join(tags.get(t, [])), "진입참고": lv.get("진입참고"), "무효화": lv.get("무효화"),
+            "1차저항": lv.get("1차저항"),
+        })
+    out = []
+    for k, lst in by.items():
+        lst.sort(key=lambda x: (not x["후보전략"], -x["관심점수"], -x["수익률_20일"]))
+        out += lst[:top]
+    return out
+
+
 def tier_simple(r: dict) -> str:
     risky = isinstance(r.get("공시_리스크"), str) and any(
         k in r["공시_리스크"] for k in ("희석/오버행", "거래소 경고/상폐위험"))
@@ -860,6 +902,14 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     for sec in sectors:
         for key, res in (("surge", res_a), ("quiet", res_b), ("dryup", res_c), ("reversal", res_d), ("pullback", res_e)):
             sec[f"후보_{key}"] = sum(1 for r in res if r.get("_업종키") == f"{sec['업종']}|{sec['시장']}")
+
+    try:
+        members = sector_members(rows, {"surge": res_a, "quiet": res_b, "dryup": res_c,
+                                        "reversal": res_d, "pullback": res_e})
+    except Exception as e:  # noqa: BLE001
+        print(f"  업종 종목 목록 실패: {e!r}", file=sys.stderr)
+        members = []
+    pd.DataFrame(members).to_csv(out_dir / "sector_members.csv", index=False, encoding="utf-8-sig")
 
     _write(out_dir, d, cfg, res_a, excluded, calendar_flags(base),
            {"quiet": (res_b, rej_b), "dryup": (res_c, rej_c), "reversal": (res_d, rej_d), "pullback": (res_e, rej_e)},

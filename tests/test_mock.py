@@ -134,4 +134,8 @@ assert sec.set_index("업종").at["음식료품", "후보_reversal"] == 1
 assert set(a["종목코드"]) == {"000010", "005930"}, "A"  # 005930 은 기준용으로 good 과 동일 패턴
 assert "000060" in set(b["종목코드"]), "B"
 assert "000070" in set(c["종목코드"]), "C"
+sm = rd("sector_members.csv")
+print(sm[["업종키", "종목명", "관심점수", "후보전략"]].to_string())
+assert set(sm["업종키"]) <= {"음식료품|KOSPI", "전기전자|KOSPI", "제약|KOSDAQ", "코스닥|KOSDAQ"} and len(sm) > 0
+assert sm.groupby("업종키").size().max() <= 8
 print("OK")
