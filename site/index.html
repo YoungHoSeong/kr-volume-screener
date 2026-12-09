@@ -180,6 +180,7 @@
 .rtab td small{display:block;color:var(--muted,#888);margin-top:2px;line-height:1.4}.rtab td.n{white-space:pre;text-align:right;font-variant-numeric:tabular-nums}
 .rrv{display:inline-block;margin-right:6px;padding:1px 6px;border-radius:6px;font-weight:600}.rrv.good{background:rgba(34,197,94,.15);color:#22c55e}.rrv.mid{background:rgba(245,158,11,.15);color:#f59e0b}.rrv.bad{background:rgba(239,68,68,.15);color:#ef4444}
 .card.dim{opacity:.55}
+.zone{margin-top:6px;font-size:12px;padding:6px 8px;border-radius:6px}.zone.wait{background:rgba(148,163,184,.12);color:#94a3b8}.zone.go{background:rgba(34,197,94,.12);color:#22c55e}
 .nearres{display:block;margin:6px 2px 0;color:#f59e0b;font-size:12px}
 .rules .basis{display:block;margin-top:6px;color:var(--muted,#888)}
 </style>
@@ -391,6 +392,8 @@ function card(c, strat) {
     k.append(lb);
     const rr = (x) => x == null ? "-" : `${Number(x).toFixed(1)} : 1`;
     const rv = el("div", "rr", `손익비 — 현재가 ${rr(c["손익비_현재가"])} · 진입 참고가 ${rr(c["손익비_진입참고"])}${c["손절근거"] ? " · 손절 근거: " + c["손절근거"] : ""}`);
+    if (c["진입상태"]) k.append(el("div", String(c["진입상태"]).startsWith("대기") ? "zone wait" : "zone go",
+      `${c["진입상태"]}${c["2차목표"] ? ` · 목표1 ${num(c["1차저항"])} / 목표2 ${num(c["2차목표"])}` : ""}`));
     if (c["손익비_판정"]) rv.prepend(el("span", `rrv ${String(c["손익비_판정"]).startsWith("양호") ? "good" : String(c["손익비_판정"]).startsWith("보통") ? "mid" : "bad"}`, `손익비 ${c["손익비_판정"]}`));
     k.append(rv);
     if (c["손익비_통과"] === false || c["손익비_통과"] === "False") k.classList.add("dim");

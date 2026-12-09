@@ -129,7 +129,7 @@ sw = rd("candidates_shotwatch.csv")
 print("W", sw[["종목명", "감지상태", "슈팅경과일"]].to_string() if not sw.empty else "없음")
 assert "000100" in set(sw["종목코드"]), "watch"
 secs = rd("sectors.csv"); print(secs[["업종", "활성도", "거래대금증가_중앙값", "5일상승비율"]].to_string())
-assert sh.set_index("종목코드").at["000100", "무효화"] == sh.set_index("종목코드").at["000100", "슈팅중간값"]
+r_ = sh.set_index("종목코드").loc["000100"]; assert r_["무효화"] == round(r_["슈팅중간값"] * 0.97) and r_["진입참고"] > r_["무효화"] and r_["손익비_진입참고"] >= 1.5, r_[["무효화","슈팅중간값","진입참고","손익비_진입참고"]]
 meta = json.loads((out / "meta.json").read_text())
 print("A", list(a.get("종목명", [])), "B", list(b.get("종목명", [])), "C", list(c.get("종목명", [])))
 print(e.to_string())

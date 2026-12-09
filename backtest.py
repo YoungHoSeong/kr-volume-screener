@@ -188,7 +188,9 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
                 continue
             out.append({"날짜": d, "전략": key, "종목코드": t, "종목명": row["종목명"], "시장": row["시장"],
                         "총점": total, "신호종가": row["종가"],
-                        "손절가": float(row["슈팅중간값"] if key == "shot" else row["최근20일저점"])})
+                        "손절가": float(row["슈팅중간값"] if key == "shot" else row["최근20일저점"]),
+                        **({"대기진입가": lv["진입참고"], "대기손절가": lv["무효화"], "목표가": lv["1차저항"]}
+                           if key == "shot" and (lv := S.shot_levels(row)) else {})})
     return out
 
 
@@ -242,6 +244,50 @@ def forward(sig: pd.DataFrame, hist: dict, idx: dict, baseline: pd.DataFrame) ->
         r["손절폭"] = stop / entry - 1
         rows.append(r)
     return pd.DataFrame(rows)
+
+
+def shot_zone(sig: pd.DataFrame, hist: dict, wait: int = 10, hold: int = 20) -> dict:
+    """슈팅 전략 '대기 진입' 검증: 신호 후 wait일 안에 진입 구간 가격에 닿으면 체결(지정가),
+    이후 hold일 안에 손절가 이탈 또는 목표가(슈팅 후 고점) 도달 시 청산, 아니면 hold일째 종가"""
+    rows = []
+    for _, s in sig[sig["전략"] == "shot"].iterrows():
+        if pd.isna(s.get("대기진입가")):
+            continue
+        h = hist[s["종목코드"]]
+        p = h.index.searchsorted(pd.Timestamp(s["날짜"]), side="right")
+        entry, stop, tgt = float(s["대기진입가"]), float(s["대기손절가"]), float(s["목표가"])
+        fill = None
+        for k in range(p, min(p + wait, len(h))):
+            o, lo = float(h["시가"].iloc[k]), float(h["저가"].iloc[k])
+            if lo <= entry:
+                fill = (k, min(o, entry))
+                break
+        if fill is None:
+            rows.append({"체결": False})
+            continue
+        k0, px = fill
+        if k0 + hold >= len(h):
+            continue
+        out, how = float(h["종가"].iloc[k0 + hold - 1]), "기간만료"
+        for k in range(k0, k0 + hold):
+            o, hi, lo = (float(h[c].iloc[k]) for c in ("시가", "고가", "저가"))
+            if k > k0 and o <= stop:
+                out, how = o, "손절"; break
+            if lo <= stop:
+                out, how = stop, "손절"; break
+            if hi >= tgt:
+                out, how = (max(o, tgt) if k > k0 else tgt), "목표"; break
+        rows.append({"체결": True, "수익률": out / px - 1, "R": (out - px) / (px - stop) if px > stop else None, "청산": how})
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return {"신호": 0}
+    f = df[df["체결"]]
+    return {"신호": int(len(df)), "체결": int(len(f)), "체결률": round(len(f) / len(df), 3),
+            "평균수익률": round(float(f["수익률"].mean()), 4) if len(f) else None,
+            "승률": round(float((f["수익률"] > 0).mean()), 3) if len(f) else None,
+            "평균R": round(float(f["R"].mean()), 2) if len(f) else None,
+            "목표도달": int((f["청산"] == "목표").sum()), "손절": int((f["청산"] == "손절").sum()),
+            "기간만료": int((f["청산"] == "기간만료").sum())}
 
 
 def baseline_returns(hist: dict, day_rows: dict[str, pd.DataFrame], cfg: S.Config, names: dict) -> dict:
@@ -384,6 +430,11 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         st["점수70미만"] = stats(sub[sub["총점"] < 70]) if len(sub) else None
         summary["전략"][key] = st
 
+    try:
+        summary["슈팅_대기진입"] = shot_zone(sig, hist)
+        log(f"[슈팅 대기진입] {summary['슈팅_대기진입']}")
+    except Exception as e:  # noqa: BLE001
+        log(f"  슈팅 대기진입 검증 실패: {e!r}")
     out_dir.mkdir(parents=True, exist_ok=True)
     res.to_csv(out_dir / "signals.csv", index=False, encoding="utf-8-sig")
     (out_dir / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")

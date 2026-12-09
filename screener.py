@@ -572,7 +572,8 @@ def shot_metrics(h: pd.DataFrame, cfg: Config, days_min: int | None = None, pref
             "슈팅일": h.index[k].strftime("%Y%m%d"), "슈팅경과일": int(n - 1 - k),
             "슈팅전_120일저점대비": round(float(c[k - 1] / low120 - 1), 4) if low120 > 0 else None,
             "슈팅상승률": round(float(jump), 4), "슈팅거래량배수": round(float(v[k] / base), 2),
-            "슈팅중간값": round(float(mid)), "슈팅후고점": round(float(post_hi)),
+            "슈팅중간값": round(float(mid)), "슈팅후고점": round(float(post_hi)), "슈팅종가": round(float(c[k])),
+            "슈팅전일종가": round(float(c[k - 1])),
             "슈팅후고점대비": round(float(c[-1] / post_hi - 1), 4),
             "조정거래량비": round(float(post_vol / v[k]), 3),
             "슈팅전_52주고가대비": round(float(c[k - 1] / hi52), 4) if hi52 > 0 else None,
@@ -681,16 +682,33 @@ def score_shot(r: dict) -> dict:
             "총점": jump + vol + pull + dry + flow}
 
 
+SHOT_STOP_BUF = 0.03    # 중심값 아래 여유 (휩쏘 방지)
+SHOT_ENTRY_MAX_RISK = 0.08  # 진입가 대비 최대 손실 (오닐 7~8%)
+
+
 def shot_levels(r: dict) -> dict:
-    """슈팅 전략 레벨: 무효화 = 장대양봉 중간값, 1차 저항 = 슈팅 후 고점"""
+    """슈팅 전략 레벨 (대기 진입형)
+    - 손절: 장대양봉 중심값 -3%
+    - 진입 구간 상단: 손절까지 -8%가 되는 가격 = 중심값 근처 눌림 (현재가가 위에 있으면 '대기')
+    - 목표1: 슈팅 후 고점, 목표2: 고점 + 슈팅일 상승폭 (측정 목표)
+    """
     close, mid, top = float(r["종가"]), float(r["슈팅중간값"]), float(r["슈팅후고점"])
+    stop = mid * (1 - SHOT_STOP_BUF)
+    zone_hi = stop / (1 - SHOT_ENTRY_MAX_RISK)
     sup = [float(x) for x in (r.get("매물대_지지"), r.get("MA5"), r.get("MA20"), r.get("MA60"))
-           if x is not None and not (isinstance(x, float) and np.isnan(x)) and mid < float(x) < close]
-    entry = max(sup) if sup else close
-    out = {"진입참고": round(entry), "무효화": round(mid), "1차저항": round(top),
-           "손절폭_현재가": round(mid / close - 1, 4), "저항까지_현재가": round(top / close - 1, 4)}
-    out["손익비_현재가"] = round((top - close) / (close - mid), 2) if close > mid else None
-    out["손익비_진입참고"] = round((top - entry) / (entry - mid), 2) if entry > mid else None
+           if x is not None and not (isinstance(x, float) and np.isnan(x)) and mid <= float(x) <= zone_hi]
+    entry = min(close, max(sup) if sup else zone_hi)
+    leg = (float(r["슈팅종가"]) - float(r["슈팅전일종가"])) if r.get("슈팅종가") and r.get("슈팅전일종가") else None
+    out = {"진입참고": round(entry), "무효화": round(stop), "1차저항": round(top),
+           "2차목표": round(top + leg) if leg else None,
+           "손절폭_현재가": round(stop / close - 1, 4), "저항까지_현재가": round(top / close - 1, 4),
+           "손절근거": "장대양봉 중심값 -3%", "진입상태": "진입 구간" if close <= entry * 1.03 else
+           f"대기 (현재가가 진입 구간보다 {close / entry - 1:+.0%} 위)"}
+    out["손익비_현재가"] = round((top - close) / (close - stop), 2) if close > stop else None
+    rr = round((top - entry) / (entry - stop), 2) if entry > stop else None
+    out["손익비_진입참고"] = rr
+    out["손익비_판정"] = "구조 목표 없음" if rr is None else "양호" if rr >= 2 else "보통" if rr >= 1.5 else "미달"
+    out["손익비_통과"] = bool(rr and rr >= 1.5)
     return out
 
 
