@@ -759,7 +759,7 @@ async function waitForRefresh() {
   const banner = $("refresh") || (() => { const b = el("div", "warn"); b.id = "refresh"; $("app").insertBefore(b, $("tabs")); return b; })();
   banner.textContent = "⏳ 현재가·보유 종목 반영 중… (보통 3~5분, 자동으로 갱신됩니다)";
   for (let i = 0; i < 40; i++) {                    // 최대 약 13분
-    await new Promise((r) => setTimeout(r, 20000));
+    await new Promise((r) => setTimeout(r, 15000));
     try {
       const d = await decryptData(PW);
       if ((d.morning?.["작성시각"] || "") !== before) {
@@ -1007,7 +1007,7 @@ const store = {
 };
 
 async function decryptData(pw) {
-  const r = await fetch("data.enc.json", { cache: "no-store" });
+  const r = await fetch(`data.enc.json?t=${Date.now()}`, { cache: "no-store" });   // Pages CDN 캐시(최대 10분) 우회
   if (!r.ok) throw new Error(`데이터 파일을 불러오지 못했습니다 (${r.status})`);
   const blob = await r.json();
   const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
