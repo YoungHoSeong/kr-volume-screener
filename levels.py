@@ -164,6 +164,8 @@ def candidate_levels(h: pd.DataFrame, lv: dict, cfg: S.Config) -> dict:
     above = sorted((x, n) for n, x in named if x > entry)
     far = [(x, n) for x, n in above if x > entry * 1.03]
     target, target_src = far[0] if far else (None, None)
+    nxt = [(x, n) for x, n in far if target and x > target * 1.03]
+    t2, t2_src = nxt[0] if nxt else (None, None)
     near = [x for x, n in above if x <= entry * 1.03]
     near_src = next((n for x, n in above if x <= entry * 1.03), None)
     # 같은 가격대(±1%)의 근거는 합쳐서 표시
@@ -186,6 +188,7 @@ def candidate_levels(h: pd.DataFrame, lv: dict, cfg: S.Config) -> dict:
         "손익비_통과": rr is not None and rr >= MIN_RR and not near,
         "손절근거": ex.get("합의_손절_규칙") or "오닐 -8% 한도",
         "목표근거": target_src,
+        "2차저항": round(t2) if t2 else None, "2차근거": t2_src,
         "근접저항": round(min(near)) if near else None, "근접저항근거": near_src,
         "저항후보": " · ".join(f"{x:,.0f}원 {'/'.join(dict.fromkeys(ns))}" for x, ns in cand_txt),
     }
