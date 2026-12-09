@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pandas as pd
 
+import levels as L
 import screener as S
 
 KST = timezone(timedelta(hours=9))
@@ -63,6 +64,8 @@ def parse_holdings(text: str) -> list[dict]:
 
 def holding_status(r: dict) -> tuple[str, str]:
     close, stop, tgt = r["종가"], r["무효화"], r.get("1차저항")
+    if (r.get("전문가") or {}).get("오닐_한도초과"):
+        return "stop", "매수가 -8% 한도 초과 — 오닐 규칙상 손절 검토"
     if close <= stop:
         return "stop", "손절 참고선 이탈 — 규칙상 손절 검토"
     if close <= stop * 1.03:
@@ -93,6 +96,12 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
             close = float(hist["종가"].iloc[-1])
             r = {"종가": close, **m, **tm}
             lv = S.price_levels(r)
+            ex = L.expert_levels(hist, h["매수가"], cfg)
+            if ex["합의_손절"]:
+                lv["무효화"] = ex["합의_손절"]
+            lv["1차저항"] = ex["합의_목표"] or lv["1차저항"]
+            lv["저항까지_현재가"] = round(lv["1차저항"] / close - 1, 4) if lv["1차저항"] else None
+            row["전문가"] = ex
             row.update({
                 "기준일": hist.index[-1].strftime("%Y%m%d"), "종가": round(close),
                 "전일대비": round(close / float(hist["종가"].iloc[-2]) - 1, 4),
@@ -159,6 +168,42 @@ def ai_comment(payload: dict) -> str | None:
     return None
 
 
+def ai_holdings(holdings: list[dict]) -> dict:
+    """보유 종목별 AI 종합 판단 {종목코드: 문장}"""
+    items = [{"종목코드": h["종목코드"], "종목명": h.get("종목명"), "매수가": h["매수가"], "현재가": h.get("종가"),
+              "가격기준": h.get("가격기준"), "수익률": h.get("수익률"), "MA배열": h.get("MA배열"),
+              "MA20": h.get("MA20"), "MA60": h.get("MA60"), "수익률_5일": h.get("수익률_5일"), "수익률_20일": h.get("수익률_20일"),
+              "전문가규칙": h.get("전문가")} for h in holdings if h.get("전문가")]
+    if not items:
+        return {}
+    try:
+        import ai_brief as A
+    except Exception:  # noqa: BLE001
+        return {}
+    system = ("너는 국내 주식 기술적 분석 보조다. 각 보유 종목마다 입력된 전문가 규칙 기준선(오닐, 샹들리에, 장대양봉 중심값, "
+              "와이코프, 피보나치, 앵커드 VWAP)과 합의선을 읽고 종합 판단을 한국어 3~4문장으로 쓴다. "
+              "반드시: (1) 지금 차트가 어느 패턴에 가장 가까운지, (2) 손절 기준선들이 어디에 모여 있는지(밀집 구간), "
+              "(3) 어떤 가격을 지키면 유효하고 어디를 이탈하면 무효인지, (4) 위쪽 첫 저항. "
+              "입력 수치만 쓰고, 매수·매도·비중을 지시하지 말고 '참고선'으로 표현한다. "
+              "출력은 JSON 객체 하나만: {\"종목코드\": \"판단 문장\", ...}. 다른 텍스트 금지.")
+    user = json.dumps(items, ensure_ascii=False, default=str, separators=(",", ":"))
+    try:
+        if A.GW_URL and os.getenv("LLM_API_KEY"):
+            txt = A.call_gateway(system, user, max_tokens=2500)
+        elif os.getenv("ANTHROPIC_API_KEY"):
+            resp = A.call_claude({"model": A.MODEL, "max_tokens": 2500, "system": system,
+                                  "messages": [{"role": "user", "content": user}]})
+            txt = "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text")
+        else:
+            return {}
+        i, j = txt.find("{"), txt.rfind("}")
+        data = json.loads(txt[i:j + 1]) if i >= 0 and j > i else {}
+        return {str(k).zfill(6): str(v) for k, v in data.items() if isinstance(v, str)}
+    except Exception as e:  # noqa: BLE001
+        log(f"  보유 종목 AI 판단 실패: {e!r}")
+        return {}
+
+
 def latest_day_dir() -> Path | None:
     days = sorted(p for p in RESULTS.iterdir() if p.is_dir() and p.name.isdigit() and len(p.name) == 8)
     return days[-1] if days else None
@@ -196,6 +241,11 @@ def main():
                 h["가격기준"] = f"{now:%m/%d %H:%M} 장중" if now.hour * 60 + now.minute < 15 * 60 + 30 else f"{now:%m/%d} 종가"
             elif h.get("기준일"):
                 h["가격기준"] = f"{h['기준일'][4:6]}/{h['기준일'][6:]} 종가"
+    if holdings:
+        judged = ai_holdings(holdings)
+        for h in holdings:
+            h["AI판단"] = judged.get(h["종목코드"])
+        log(f"  보유 종목 AI 판단 {len(judged)}건")
     near = near_entry(day_dir, {h["종목코드"] for h in hold}, passed, verdicts)
     log(f"[2] 진입 참고가 근처 {len(near)}종목")
 

@@ -1,0 +1,123 @@
+"""
+보유 종목용 전문가 규칙 기준선 (규칙별로 따로 계산하고, 합의선을 만든다)
+
+1. 오닐(CAN SLIM): 매수가 대비 -8% 최대 손실, +20~25% 1차 익절
+2. 샹들리에 엑시트(Chuck LeBeau): 22일 최고가 - ATR(22) × 3
+3. 장대양봉 중심값: 거래량 터진 장대양봉 몸통 절반 가격 지지
+4. 와이코프 매집: 투매 저점(SC) → 자동 반등 고점(AR) → 재시험(ST, 거래량 감소)
+5. 피보나치 되돌림: SC 저점 → AR 고점 구간의 38.2 / 50 / 61.8 / 78.6%
+6. 앵커드 VWAP(Brian Shannon): 슈팅일부터의 거래량 가중 평균가
+모두 참고선이며 투자 권유가 아니다.
+"""
+from __future__ import annotations
+
+import copy
+
+import numpy as np
+import pandas as pd
+
+import screener as S
+
+
+def atr(h: pd.DataFrame, n: int = 22) -> float:
+    hi, lo, c = h["고가"].values, h["저가"].values, h["종가"].values
+    prev = np.concatenate([[c[0]], c[:-1]])
+    tr = np.maximum(hi - lo, np.maximum(abs(hi - prev), abs(lo - prev)))
+    return float(tr[-n:].mean())
+
+
+def expert_levels(h: pd.DataFrame, buy: float, cfg: S.Config) -> dict:
+    close = float(h["종가"].iloc[-1])
+    hi, lo, v = h["고가"], h["저가"], h["거래량"]
+    rules: list[dict] = []
+
+    # 1) 오닐
+    rules.append({"규칙": "오닐 7~8% 손절·20~25% 익절", "손절": round(buy * 0.92), "목표": round(buy * 1.20),
+                  "설명": "매수가 기준 -8%를 넘는 손실은 허용하지 않고, +20~25%에서 일부 이익 실현"})
+
+    # 2) 샹들리에
+    a22 = atr(h, 22)
+    ch = float(hi.tail(22).max()) - 3 * a22
+    rules.append({"규칙": "샹들리에 엑시트 (22일 고가 − 3×ATR)", "손절": round(ch), "목표": None,
+                  "설명": f"하루 평균 변동폭(ATR) {a22:,.0f}원의 3배를 버퍼로 둔 추적 손절"})
+
+    # 3) 장대양봉 중심값 + 6) 앵커드 VWAP (최근 40거래일 안의 슈팅)
+    c2 = copy.copy(cfg)
+    c2.s_days_max = 40
+    shot = S.shot_metrics(h, c2, days_min=0)
+    avwap = None
+    if shot.get("슈팅일"):
+        k = h.index.get_loc(pd.Timestamp(shot["슈팅일"]))
+        seg = h.iloc[k:]
+        tp = (seg["고가"] + seg["저가"] + seg["종가"]) / 3
+        avwap = float((tp * seg["거래량"]).sum() / seg["거래량"].sum())
+        rules.append({"규칙": "장대양봉 중심값 지지", "손절": round(shot["슈팅중간값"]), "목표": round(shot["슈팅후고점"]),
+                      "설명": f"{shot['슈팅일'][4:6]}/{shot['슈팅일'][6:]} 장대양봉(+{shot['슈팅상승률']:.0%}, 거래량 "
+                              f"{shot['슈팅거래량배수']:.0f}배)의 몸통 절반. 이탈 시 슈팅 실패로 판단"})
+        rules.append({"규칙": "앵커드 VWAP (슈팅일 기준)", "손절": round(avwap), "목표": None,
+                      "설명": "슈팅일 이후 매수자들의 평균 단가. 아래로 내려가면 그 매수자들이 손실 구간"})
+
+    # 4) 와이코프 + 5) 피보나치 (최근 60일 저점 → 이후 고점)
+    w = h.tail(60)
+    sc_i = int(np.argmin(w["저가"].values))
+    wy = None
+    if sc_i < len(w) - 3:
+        sc_low = float(w["저가"].iloc[sc_i])
+        after = w.iloc[sc_i + 1:]
+        ar_i = int(np.argmax(after["고가"].values))
+        ar_high = float(after["고가"].iloc[ar_i])
+        sc_vol = float(w["거래량"].iloc[max(0, sc_i - 2):sc_i + 3].max())
+        st = after.iloc[ar_i + 1:]
+        st_low = float(st["저가"].min()) if len(st) else None
+        st_vol = float(st["거래량"].mean()) if len(st) else None
+        if ar_high > sc_low * 1.08:                       # 의미 있는 반등이 있었을 때만
+            rng = ar_high - sc_low
+            fib = {p: round(ar_high - rng * p) for p in (0.382, 0.5, 0.618, 0.786)}
+            phase = "자동 반등 진행 중"
+            if st_low is not None:
+                if st_low < sc_low:
+                    phase = "SC 저점 이탈 (스프링 가능성 또는 구조 실패)"
+                elif st_vol is not None and st_vol < sc_vol * 0.6:
+                    phase = "재시험 중 거래량 감소 (매집 구조에 부합)"
+                else:
+                    phase = "재시험 중 (거래량 확인 필요)"
+            wy = {"SC저점": round(sc_low), "SC일": w.index[sc_i].strftime("%Y%m%d"), "AR고점": round(ar_high),
+                  "단계": phase, "피보": fib}
+            rules.append({"규칙": "와이코프 매집 (SC → AR → ST)", "손절": round(sc_low), "목표": round(ar_high),
+                          "설명": f"투매 저점 {sc_low:,.0f} / 자동 반등 고점 {ar_high:,.0f}. {phase}"})
+            rules.append({"규칙": "피보나치 되돌림 (SC→AR)", "손절": fib[0.786], "목표": round(ar_high),
+                          "설명": f"눌림 구간 38.2~61.8% = {fib[0.618]:,}~{fib[0.382]:,}, 78.6% {fib[0.786]:,} 아래는 구조 훼손"})
+
+    # 합의선
+    for r in rules:
+        r["손절까지"] = round(r["손절"] / close - 1, 4) if r.get("손절") else None
+        r["목표까지"] = round(r["목표"] / close - 1, 4) if r.get("목표") else None
+    # 앵커드 VWAP는 '관심 가격'이라 손절 후보에서 제외, 노이즈(1×ATR 이내)도 제외
+    structural = [r["손절"] for r in rules if r.get("손절") and r["손절"] < close - a22
+                  and not r["규칙"].startswith(("오닐", "앵커드"))]
+    oneil = buy * 0.92
+    struct_stop = max(structural) if structural else None
+    if struct_stop and oneil < close:
+        stop, why = (max(struct_stop, oneil), "구조 손절선과 오닐 -8% 한도 중 더 가까운 값")
+    elif struct_stop:
+        stop, why = (struct_stop, "가장 가까운 구조 손절선 (이미 매수가 -8% 아래)")
+    else:
+        stop, why = (oneil if oneil < close else None, "오닐 -8% 한도")
+    if stop and stop < close:
+        rules.append({"규칙": "2R (손절폭의 2배)", "손절": None, "목표": round(close + 2 * (close - stop)),
+                      "설명": "감수하는 손실의 2배를 첫 목표로 보는 손익비 기준", "손절까지": None,
+                      "목표까지": round(2 * (close - stop) / close, 4)})
+    targets = sorted({r["목표"] for r in rules if r.get("목표") and r["목표"] > close * 1.03})
+    target = targets[0] if targets else None
+    # 손절선 밀집도: 합의 손절 ±3% 안에 있는 규칙 수
+    cluster = sum(1 for r in rules if r.get("손절") and stop and abs(r["손절"] / stop - 1) <= 0.03)
+    return {
+        "규칙별": rules,
+        "와이코프": wy,
+        "ATR22": round(a22),
+        "합의_손절": round(stop) if stop else None, "합의_손절_근거": why,
+        "합의_목표": round(target) if target else None,
+        "손절선_밀집": cluster,
+        "오닐_한도초과": close < oneil,
+        "앵커드VWAP": round(avwap) if avwap else None,
+    }
