@@ -121,8 +121,9 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
     return sorted(out, key=lambda x: order.get(x["상태"], 9))
 
 
-def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict) -> list[dict]:
+def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict, md=None, base=None, cfg=None) -> list[dict]:
     rows = []
+    dropped = 0
     for key, name, f in STRAT_FILES:
         p = day_dir / f
         if not p.exists() or p.stat().st_size <= 5:
@@ -136,14 +137,29 @@ def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict)
                 continue
             gap = close / entry - 1
             if abs(gap) <= NEAR_BAND:
+                lv = {"진입참고": entry, "1차저항": nz(r.get("1차저항")), "손익비_진입참고": nz(r.get("손익비_진입참고"))}
+                if key != "shot" and md is not None:          # 전문가 규칙 기준으로 손절·목표 재계산
+                    try:
+                        st = (datetime.strptime(base, "%Y%m%d") - timedelta(days=420)).strftime("%Y%m%d")
+                        lv.update(L.candidate_levels(S.sanitize(md.history(st, base, r["종목코드"])), dict(lv), cfg))
+                        stop = lv["무효화"]
+                    except Exception as e:  # noqa: BLE001
+                        log(f"  레벨 재계산 실패 {r['종목코드']}: {type(e).__name__}")
+                rr = lv.get("손익비_진입참고")
+                ok = lv.get("손익비_통과", bool(rr and rr >= L.MIN_RR))
+                if not ok:
+                    dropped += 1
+                    continue
                 rows.append({
                     "전략": key, "전략명": name, "검증통과": key in passed, "판정": verdicts.get(key, ""),
                     "종목코드": r["종목코드"], "종목명": r["종목명"], "시장": r["시장"], "업종": nz(r.get("업종")),
                     "종가": int(close), "진입참고": int(entry), "진입참고대비": round(gap, 4), "무효화": int(stop),
-                    "1차저항": nz(r.get("1차저항")), "손익비_진입참고": nz(r.get("손익비_진입참고")),
+                    "1차저항": nz(lv.get("1차저항")), "손익비_진입참고": nz(lv.get("손익비_진입참고")),
+                    "손익비_판정": lv.get("손익비_판정"), "손절근거": lv.get("손절근거"),
                     "총점": int(r["총점"]), "공시_리스크": nz(r.get("공시_리스크")),
                 })
     rows.sort(key=lambda x: (not x["검증통과"], -(x["손익비_진입참고"] or 0)))
+    log(f"  진입 참고 근처: 손익비 {L.MIN_RR}:1 이상 {len(rows)}건 표시, 미달·저항 직하 {dropped}건 제외")
     return rows
 
 
@@ -233,8 +249,12 @@ def main():
         log(f"  판정 로드 실패: {e!r}")
 
     holdings = []
-    if hold:
+    try:
         md = S.MarketData(cfg.request_sleep)
+    except Exception as e:  # noqa: BLE001
+        md = None
+        log(f"  시세 연결 실패: {e!r}")
+    if hold and md is not None:
         # 보유 종목은 오늘까지 조회: 장중이면 네이버 일봉의 오늘 봉(현재가)이 포함된다
         holdings = evaluate_holdings(hold, md, now.strftime("%Y%m%d"), cfg)
         for h in holdings:
@@ -247,7 +267,7 @@ def main():
         for h in holdings:
             h["AI판단"] = judged.get(h["종목코드"])
         log(f"  보유 종목 AI 판단 {len(judged)}건")
-    near = near_entry(day_dir, {h["종목코드"] for h in hold}, passed, verdicts)
+    near = near_entry(day_dir, {h["종목코드"] for h in hold}, passed, verdicts, md=md, base=day_dir.name, cfg=cfg)
     log(f"[2] 진입 참고가 근처 {len(near)}종목")
 
     meta = json.loads((day_dir / "meta.json").read_text(encoding="utf-8"))

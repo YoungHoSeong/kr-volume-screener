@@ -936,9 +936,11 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     # 3) 이력 조회 (합집합 1회)
     targets = pre_a.index.union(pre_b.index).union(pre_c.index).union(pre_d.index).union(pre_e.index).union(pre_f.index).union(pre_w.index)
     rows: dict[str, dict] = {}
+    hists: dict[str, pd.DataFrame] = {}
     for t in targets:
         s = universe.loc[t]
         h = md.history(start, d, t)
+        hists[t] = h
         if h.empty or h.index[-1].date() != base or len(h) < cfg.min_history:
             if t in pre_a.index:
                 why = "기준일 시세 없음(거래정지 등)" if h.empty or h.index[-1].date() != base \
@@ -1067,10 +1069,19 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         for t in codes:
             r = dict(rows[t])
             r.update((leveler or price_levels)(r))
+            if leveler is None:                                  # 슈팅 전략은 장대양봉 중심값 기준 유지
+                try:
+                    import levels as L
+                    r.update(L.candidate_levels(sanitize(hists[t]), r, cfg))
+                except Exception as e:  # noqa: BLE001
+                    print(f"  레벨 재계산 실패 {t}: {type(e).__name__}", file=sys.stderr)
+            rr = r.get("손익비_진입참고")
+            r.setdefault("손익비_판정", "양호" if rr and rr >= 2 else "보통" if rr and rr >= 1.5 else "미달")
+            r.setdefault("손익비_통과", bool(rr and rr >= 1.5))
             r.update(scorer(r))
             r["제안등급"] = tierer(r)
             out.append(r)
-        return sorted(out, key=lambda x: x["총점"], reverse=True)
+        return sorted(out, key=lambda x: (not x.get("손익비_통과"), -x["총점"]))
 
     res_a = build(passed_a, lambda r: score(r, r), suggest_tier)
     res_b = build(passed_b, score_quiet, tier_simple)

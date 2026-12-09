@@ -125,3 +125,36 @@ def expert_levels(h: pd.DataFrame, buy: float, cfg: S.Config) -> dict:
         "오닐_한도초과": close < oneil,
         "앵커드VWAP": round(avwap) if avwap else None,
     }
+
+
+MIN_RR = 1.5   # 손익비 하한 (오닐은 손실 7~8% 대 이익 20~25%, 약 3:1을 지향)
+
+
+def candidate_levels(h: pd.DataFrame, lv: dict, cfg: S.Config) -> dict:
+    """스크리너 후보용: 진입참고가를 매수가로 가정해 전문가 규칙 손절·목표로 다시 잡고 손익비를 판정"""
+    entry = float(lv["진입참고"])
+    close = float(h["종가"].iloc[-1])
+    ex = expert_levels(h, entry, cfg)
+    stop = ex["합의_손절"]
+    if stop is None or stop >= entry:                       # 진입가 아래 구조선이 없으면 오닐 -8%
+        stop = round(entry * 0.92)
+    stop = max(stop, round(entry * 0.92))                     # 진입가 기준 -8% 한도
+    ups = sorted(r["목표"] for r in ex["규칙별"] if r.get("목표") and not r["규칙"].startswith(("오닐", "2R")))
+    old_t = lv.get("1차저항")
+    cands = sorted({x for x in ups + ([old_t] if old_t else []) if x > entry * 1.03})
+    target = cands[0] if cands else None
+    near = [x for x in ups + ([old_t] if old_t else []) if entry < x <= entry * 1.03]
+    rr = round((target - entry) / (entry - stop), 2) if target and entry > stop else None
+    verdict = ("구조 목표 없음" if rr is None else "양호" if rr >= 2 else "보통" if rr >= MIN_RR else "미달")
+    if near:
+        verdict += " · 바로 위 저항"
+    return {
+        "무효화": round(stop), "1차저항": round(target) if target else None,
+        "손절폭_현재가": round(stop / close - 1, 4),
+        "저항까지_현재가": round(target / close - 1, 4) if target else None,
+        "손익비_현재가": round((target - close) / (close - stop), 2) if target and close > stop else None,
+        "손익비_진입참고": rr, "손익비_판정": verdict,
+        "손익비_통과": rr is not None and rr >= MIN_RR and not near,
+        "손절근거": ex.get("합의_손절_규칙") or "오닐 -8% 한도",
+        "근접저항": round(min(near)) if near else None,
+    }

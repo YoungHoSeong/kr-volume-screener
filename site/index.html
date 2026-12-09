@@ -178,6 +178,8 @@
 .rules{margin-top:8px;font-size:12px}.rules summary{cursor:pointer;color:var(--muted,#888);padding:4px 0}
 .rtab{width:100%;border-collapse:collapse;margin-top:6px}.rtab th,.rtab td{padding:6px 4px;border-top:1px solid rgba(128,128,128,.2);vertical-align:top;text-align:left}
 .rtab td small{display:block;color:var(--muted,#888);margin-top:2px;line-height:1.4}.rtab td.n{white-space:pre;text-align:right;font-variant-numeric:tabular-nums}
+.rrv{display:inline-block;margin-right:6px;padding:1px 6px;border-radius:6px;font-weight:600}.rrv.good{background:rgba(34,197,94,.15);color:#22c55e}.rrv.mid{background:rgba(245,158,11,.15);color:#f59e0b}.rrv.bad{background:rgba(239,68,68,.15);color:#ef4444}
+.card.dim{opacity:.55}
 .nearres{display:block;margin:6px 2px 0;color:#f59e0b;font-size:12px}
 .rules .basis{display:block;margin-top:6px;color:var(--muted,#888)}
 </style>
@@ -388,7 +390,10 @@ function card(c, strat) {
     lvl("1차 저항", c["1차저항"], c["저항까지_현재가"] != null ? pct(c["저항까지_현재가"]) : null);
     k.append(lb);
     const rr = (x) => x == null ? "-" : `${Number(x).toFixed(1)} : 1`;
-    k.append(el("div", "rr", `손익비 — 현재가 ${rr(c["손익비_현재가"])} · 진입 참고가 ${rr(c["손익비_진입참고"])}  (규칙 기반 참고치, 투자 권유 아님)`));
+    const rv = el("div", "rr", `손익비 — 현재가 ${rr(c["손익비_현재가"])} · 진입 참고가 ${rr(c["손익비_진입참고"])}${c["손절근거"] ? " · 손절 근거: " + c["손절근거"] : ""}`);
+    if (c["손익비_판정"]) rv.prepend(el("span", `rrv ${String(c["손익비_판정"]).startsWith("양호") ? "good" : String(c["손익비_판정"]).startsWith("보통") ? "mid" : "bad"}`, `손익비 ${c["손익비_판정"]}`));
+    k.append(rv);
+    if (c["손익비_통과"] === false || c["손익비_통과"] === "False") k.classList.add("dim");
   }
   const g = el("dl", "grid");
   specific(g, strat.key, c);
@@ -803,7 +808,7 @@ function renderMorning(statsBox, append = false) {
     lvl("무효화", n["무효화"], pct(n["무효화"] / n["종가"] - 1));
     lvl("1차 저항", n["1차저항"], n["1차저항"] ? pct(n["1차저항"] / n["종가"] - 1) : null);
     k.append(lb);
-    k.append(el("div", "rr", `진입 참고가 기준 손익비 ${n["손익비_진입참고"] == null ? "-" : Number(n["손익비_진입참고"]).toFixed(1) + " : 1"}${n["공시_리스크"] && !String(n["공시_리스크"]).includes("확인 불가") ? " · 공시: " + n["공시_리스크"] : ""}`));
+    k.append(el("div", "rr", `${n["손익비_판정"] ? "손익비 " + n["손익비_판정"] + " · " : ""}${n["손절근거"] ? "손절 근거: " + n["손절근거"] + " · " : ""}진입 참고가 기준 손익비 ${n["손익비_진입참고"] == null ? "-" : Number(n["손익비_진입참고"]).toFixed(1) + " : 1"}${n["공시_리스크"] && !String(n["공시_리스크"]).includes("확인 불가") ? " · 공시: " + n["공시_리스크"] : ""}`));
     l.append(k);
   }
 }
