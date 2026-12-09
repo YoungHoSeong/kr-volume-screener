@@ -103,6 +103,9 @@
   .btn[disabled] { opacity: .5; }
   .msg { font-size: 13px; margin-top: 8px; min-height: 18px; }
   .tok { margin-top: 10px; }
+  .aibox { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--bg); border: 1px dashed var(--line); }
+  .aibox .lbl { font-size: 11px; font-weight: 700; color: var(--accent); margin-bottom: 2px; }
+  .aibox .md p, .aibox .md li { font-size: 13.5px; }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 10px 0;
   }
@@ -732,16 +735,72 @@ async function holdingsEditor(box) {
   run.onclick = () => doSave(true);
 }
 
+function splitBrief(src) {
+  // "## 관찰 종목" 안의 "### 종목명 (코드) …" 항목을 종목별로 분리
+  const lines = String(src).split("\n");
+  const out = { before: [], stocks: [], after: [] };
+  let mode = "before", cur = null;
+  for (const line of lines) {
+    if (/^## /.test(line)) {
+      if (cur) { out.stocks.push(cur); cur = null; }
+      if (/관찰 종목/.test(line)) { mode = "stocks"; continue; }
+      mode = mode === "before" ? "before" : "after";
+    }
+    if (/^\s*-{3,}\s*$/.test(line)) continue;
+    if (mode === "stocks") {
+      const h = line.match(/^### (.*)$/);
+      if (h) { if (cur) out.stocks.push(cur); const code = (h[1].match(/\b([0-9A-Z]{6})\b/) || [])[1] || null; cur = { title: h[1], code, body: [] }; continue; }
+      if (cur) cur.body.push(line); else out.before.push(line);
+      continue;
+    }
+    out[mode].push(line);
+  }
+  if (cur) out.stocks.push(cur);
+  return out;
+}
+
+function findCandidate(day, code) {
+  const order = (DATA.backtest?.["통과"] || []).concat(STRATS.filter(isStrat).map((x) => x.key));
+  for (const k of order) {
+    const st = STRATS.find((x) => x.key === k);
+    const c = (dayStrat(day, k).candidates || []).find((r) => r["종목코드"] === code);
+    if (st && c) return { c, st };
+  }
+  return null;
+}
+
 function renderAI(statsBox, day) {
   const l = $("list"); l.replaceChildren();
   $("excl").replaceChildren(el("span", "chip", "해당 없음"));
   stat(statsBox, "검증 통과 후보", String(dayStrat(day, "combo").candidates.length));
   stat(statsBox, "전체 후보", String(STRATS.filter(isStrat).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0)));
-  stat(statsBox, "브리핑", day.ai_brief ? "있음" : "없음");
-  const k = el("div", "card");
-  if (!day.ai_brief) k.append(el("div", "empty", "이 날짜에는 AI 브리핑이 없습니다. (ANTHROPIC_API_KEY 미설정 또는 생성 전)"));
-  else k.append(mdToNodes(day.ai_brief));
-  l.append(k);
+  if (!day.ai_brief) {
+    stat(statsBox, "브리핑", "없음");
+    l.append(el("div", "card empty", "이 날짜에는 AI 브리핑이 없습니다."));
+    return;
+  }
+  const parts = splitBrief(day.ai_brief);
+  stat(statsBox, "AI 관찰 종목", String(parts.stocks.length));
+  if (parts.before.join("").trim()) { const k = el("div", "card"); k.append(mdToNodes(parts.before.join("\n"))); l.append(k); }
+  if (parts.stocks.length) l.append(el("h2", null, "관찰 종목"));
+  for (const sx of parts.stocks) {
+    const hit = sx.code ? findCandidate(day, sx.code) : null;
+    const ai = el("div", "aibox");
+    ai.append(el("div", "lbl", "AI 코멘트"));
+    ai.append(mdToNodes(sx.body.join("\n")));
+    if (hit) {
+      const cd = card(hit.c, hit.st);
+      cd.insertBefore(el("div", "rr", `전략: ${hit.st.name}${(DATA.backtest?.["통과"] || []).includes(hit.st.key) ? " · 검증 통과" : " · 검증 미통과"}`), cd.children[1]);
+      cd.insertBefore(ai, cd.children[2]);
+      l.append(cd);
+    } else {
+      const k = el("div", "card");
+      k.append(mdToNodes("### " + sx.title));
+      k.append(ai);
+      l.append(k);
+    }
+  }
+  if (parts.after.join("").trim()) { const k = el("div", "card"); k.append(mdToNodes(parts.after.join("\n"))); l.append(k); }
 }
 
 function renderBacktest(statsBox) {
