@@ -183,6 +183,7 @@
 .xtags .tag.ver{background:rgba(34,197,94,.22);color:#22c55e;font-weight:700}
 .xtags{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px}.xtags .tag{font-size:11px}
 .zone{margin-top:6px;font-size:12px;padding:6px 8px;border-radius:6px}.zone.wait{background:rgba(148,163,184,.12);color:#94a3b8}.zone.go{background:rgba(34,197,94,.12);color:#22c55e}
+.pxnow{font-size:18px;font-variant-numeric:tabular-nums;display:block}
 .nearres{display:block;margin:6px 2px 0;color:#f59e0b;font-size:12px}
 .rules .basis{display:block;margin-top:6px;color:var(--muted,#888)}
 </style>
@@ -270,7 +271,7 @@ function level(box, label, v) {
 
 const STRATS = [
   { key: "holdings", name: "보유 종목", desc: "등록한 보유 종목의 수익률과 규칙 기반 손절·익절 참고 상태입니다. 날짜 선택과 상관없이 마지막 계산 시점 기준이며, '현재가 갱신'으로 장중 가격을 반영할 수 있습니다.", holding: true },
-  { key: "morning", name: "아침 브리핑", desc: "최신 스크리닝 결과 중 전일 종가가 진입 참고가 근처인 미보유 종목과 AI 체크포인트입니다. 규칙 기반 참고치이며 투자 권유가 아닙니다.", morning: true },
+  { key: "morning", name: "아침 브리핑", desc: "최신 스크리닝 결과 중 현재가가 진입 참고가 근처인 미보유 종목과 AI 체크포인트입니다. 규칙 기반 참고치이며 투자 권유가 아닙니다.", morning: true },
   { key: "ai", name: "AI 브리핑", desc: "Claude가 스크리너 결과와 최근 뉴스·공시를 읽고 쓴 요약입니다. 수치는 스크리너 결과만 인용하도록 제한했지만, AI는 틀릴 수 있으니 출처를 직접 확인하세요.", ai: true },
   { key: "combo", name: "종합 관찰", desc: "백테스트를 통과한 전략의 후보만 모았습니다. 규칙 기반 결과이며 투자 권유가 아닙니다.", combo: true,
     bars: [] },
@@ -824,8 +825,18 @@ function renderMorning(statsBox, append = false) {
   else if (mm["전일_브리핑_요약"]) head.append(el("div", "ai", mm["전일_브리핑_요약"]));
   l.append(head);
 
-  l.append(el("h3", null, "진입 참고가 근처 (미보유)"));
-  if (!near.length) l.append(el("div", "card empty", "전일 종가 기준으로 진입 참고가 ±3% 안에 든 후보가 없습니다."));
+  const nh = el("div", "row"); nh.style.alignItems = "center";
+  nh.append(el("h3", null, "진입 참고가 근처 (미보유)"));
+  const nb = el("button", "btn", POLLING ? "갱신 중…" : "현재가 갱신"); nb.type = "button"; nb.disabled = POLLING;
+  nh.append(nb); l.append(nh);
+  const nmsg = el("div", "msg"); l.append(nmsg);
+  nb.addEventListener("click", async () => {
+    if (!ghTok.get()) { nmsg.textContent = "GitHub 토큰이 없어 갱신할 수 없습니다."; return; }
+    nb.disabled = true; nb.textContent = "갱신 중…"; nmsg.textContent = "1분 정도 걸립니다. 보유 종목과 함께 현재가로 다시 계산합니다.";
+    try { await gh("actions/workflows/morning.yml/dispatches", { method: "POST", body: JSON.stringify({ ref: GH.branch }) }); waitForRefresh(); }
+    catch (e) { nmsg.textContent = `실패: ${e.message}`; nb.disabled = false; nb.textContent = "현재가 갱신"; }
+  });
+  if (!near.length) l.append(el("div", "card empty", "현재가 기준으로 진입 참고가 ±3% 안에 든 후보가 없습니다."));
   for (const n of near) {
     const k = el("div", "card");
     const top = el("div", "row");
@@ -835,10 +846,16 @@ function renderMorning(statsBox, append = false) {
     nm.append(el("span", "code", `${n["종목코드"]} · ${n["시장"]}${n["업종"] ? " · " + n["업종"] : ""} · ${n["전략명"]} ${n["총점"]}점`));
     left.append(nm);
     top.append(left);
+    const pxN = n["현재가"] ?? n["종가"];
+    const right = el("div"); right.style.textAlign = "right";
+    right.append(el("b", "pxnow", `${num(pxN)}원`));
+    if (n["현재가_등락률"] != null) right.append(el("div", sign(n["현재가_등락률"]), pct(n["현재가_등락률"])));
+    right.append(el("small", "basis", n["가격기준"] || `${fmtD(mm["기준일"])} 종가`));
+    top.append(right);
     k.append(top);
     const lb = el("div", "lvbox");
     const lvl = (label, v, sub) => { const d = el("div", "lv"); d.append(el("span", null, label)); d.append(el("b", null, v == null ? "-" : num(v))); if (sub) d.append(el("small", null, sub)); lb.append(d); };
-    lvl("진입 참고", n["진입참고"], `종가 ${num(n["종가"])} (${pct(n["진입참고대비"])})`);
+    lvl("진입 참고", n["진입참고"], `현재가 대비 ${pct(n["진입참고"] / pxN - 1)}`);
     lvl("손절 참고", n["무효화"], `진입가 대비 ${pct(n["무효화"] / n["진입참고"] - 1)}`);
     lvl("1차 저항", n["1차저항"], n["1차저항"] ? `진입가 대비 ${pct(n["1차저항"] / n["진입참고"] - 1)}` : null);
     k.append(lb);

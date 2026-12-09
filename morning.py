@@ -121,7 +121,8 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
     return sorted(out, key=lambda x: order.get(x["상태"], 9))
 
 
-def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict, md=None, base=None, cfg=None) -> list[dict]:
+def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict, md=None, base=None, cfg=None,
+               today: str | None = None) -> list[dict]:
     rows = []
     dropped = 0
     for key, name, f in STRAT_FILES:
@@ -133,15 +134,29 @@ def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict,
             continue
         for _, r in df.iterrows():
             close, entry, stop = r["종가"], nz(r.get("진입참고")), nz(r.get("무효화"))
-            if r["종목코드"] in held or entry is None or stop is None or close <= stop:
+            if r["종목코드"] in held or entry is None or stop is None:
                 continue
-            gap = close / entry - 1
+            if abs(close / entry - 1) > NEAR_BAND * 3:          # 스크리너 종가 기준으로 너무 먼 종목은 조회 생략
+                continue
+            # 현재가: 오늘까지 조회하면 장중엔 네이버 일봉의 오늘 봉(현재가)이 포함된다
+            now_px, prev_px, px_date, hist = float(close), None, base, None
+            if md is not None:
+                try:
+                    st = (datetime.strptime(base, "%Y%m%d") - timedelta(days=900)).strftime("%Y%m%d")
+                    hist = S.sanitize(md.history(st, today or base, r["종목코드"]))
+                    now_px, px_date = float(hist["종가"].iloc[-1]), hist.index[-1].strftime("%Y%m%d")
+                    prev_px = float(hist["종가"].iloc[-2]) if len(hist) > 1 else None
+                except Exception as e:  # noqa: BLE001
+                    log(f"  현재가 조회 실패 {r['종목코드']}: {type(e).__name__}")
+            if now_px <= stop:
+                continue
+            gap = now_px / entry - 1
             if abs(gap) <= NEAR_BAND:
-                lv = {"진입참고": entry, "1차저항": nz(r.get("1차저항")), "손익비_진입참고": nz(r.get("손익비_진입참고"))}
-                if key != "shot" and md is not None:          # 전문가 규칙 기준으로 손절·목표 재계산
+                lv = {"진입참고": entry, "1차저항": nz(r.get("1차저항")), "손익비_진입참고": nz(r.get("손익비_진입참고")),
+                      "종가": close}
+                if key != "shot" and hist is not None:        # 전문가 규칙 기준으로 손절·목표 재계산 (스크리너 기준일까지)
                     try:
-                        st = (datetime.strptime(base, "%Y%m%d") - timedelta(days=900)).strftime("%Y%m%d")
-                        lv.update(L.candidate_levels(S.sanitize(md.history(st, base, r["종목코드"])), dict(lv), cfg))
+                        lv.update(L.candidate_levels(hist.loc[:pd.Timestamp(base)], dict(lv), cfg))
                         stop = lv["무효화"]
                     except Exception as e:  # noqa: BLE001
                         log(f"  레벨 재계산 실패 {r['종목코드']}: {type(e).__name__}")
@@ -153,7 +168,8 @@ def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict,
                 rows.append({
                     "전략": key, "전략명": name, "검증통과": key in passed, "판정": verdicts.get(key, ""),
                     "종목코드": r["종목코드"], "종목명": r["종목명"], "시장": r["시장"], "업종": nz(r.get("업종")),
-                    "종가": int(close), "진입참고": int(entry), "진입참고대비": round(gap, 4), "무효화": int(stop),
+                    "종가": int(close), "현재가": int(now_px), "현재가_등락률": round(now_px / prev_px - 1, 4) if prev_px else None,
+                    "가격일": px_date, "진입참고": int(entry), "진입참고대비": round(gap, 4), "무효화": int(stop),
                     "1차저항": nz(lv.get("1차저항")), "손익비_진입참고": nz(lv.get("손익비_진입참고")),
                     "손익비_판정": lv.get("손익비_판정"), "손절근거": lv.get("손절근거"),
                     "총점": int(r["총점"]), "공시_리스크": nz(r.get("공시_리스크")),
@@ -267,7 +283,12 @@ def main():
         for h in holdings:
             h["AI판단"] = judged.get(h["종목코드"])
         log(f"  보유 종목 AI 판단 {len(judged)}건")
-    near = near_entry(day_dir, {h["종목코드"] for h in hold}, passed, verdicts, md=md, base=day_dir.name, cfg=cfg)
+    near = near_entry(day_dir, {h["종목코드"] for h in hold}, passed, verdicts, md=md, base=day_dir.name, cfg=cfg, today=now.strftime("%Y%m%d"))
+    for n in near:
+        if n.get("가격일") == now.strftime("%Y%m%d"):
+            n["가격기준"] = f"{now:%m/%d %H:%M} 장중" if now.hour * 60 + now.minute < 15 * 60 + 30 else f"{now:%m/%d} 종가"
+        elif n.get("가격일"):
+            n["가격기준"] = f"{n['가격일'][4:6]}/{n['가격일'][6:]} 종가"
     log(f"[2] 진입 참고가 근처 {len(near)}종목")
 
     meta = json.loads((day_dir / "meta.json").read_text(encoding="utf-8"))
