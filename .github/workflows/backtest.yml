@@ -19,7 +19,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: volume-screener     # 일일 스크리너와 results 커밋이 겹치지 않게
+  group: backtest            # results 저장은 save_results.sh 가 원격본과 병합하므로 스크리너와 병행 가능
   cancel-in-progress: false
 
 jobs:
