@@ -73,6 +73,24 @@
   .md h3 { font-size: 15px; margin: 14px 0 4px; }
   .md p { margin: 6px 0; } .md ul { margin: 6px 0; padding-left: 18px; } .md li { margin: 3px 0; }
   .md a { color: var(--accent); word-break: break-all; } .md em { color: var(--sub); }
+  .login { max-width: 360px; margin: 18vh auto 0; }
+  .login input[type=password] { width: 100%; font: inherit; font-size: 16px; padding: 12px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--card); color: var(--ink); margin: 12px 0 8px; }
+  .login button { width: 100%; font: inherit; font-weight: 700; padding: 12px; border-radius: 10px; border: 0;
+    background: var(--ink); color: var(--bg); min-height: 46px; cursor: pointer; }
+  .login button[disabled] { opacity: .6; }
+  .login label { display: flex; gap: 8px; align-items: center; color: var(--sub); font-size: 13px; margin: 4px 0 12px; }
+  .login .err { color: var(--up); font-size: 13px; min-height: 18px; margin-top: 8px; }
+  .hidden { display: none !important; }
+  .logout { font: inherit; font-size: 12px; color: var(--sub); background: none; border: 0; text-decoration: underline; cursor: pointer; padding: 0; }
+  .hs { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; display: inline-block; margin-top: 4px; }
+  .hs.stop, .hs.near_stop { color: var(--t3); background: var(--t3-bg); }
+  .hs.target { color: var(--t1); background: var(--t1-bg); }
+  .hs.weak { color: var(--warn); background: var(--warn-bg); }
+  .hs.hold, .hs.error { color: var(--sub); background: var(--bar); }
+  .pnl { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: right; }
+  .pnl small { display: block; font-size: 12px; font-weight: 500; color: var(--sub); }
+  .ai { white-space: pre-wrap; font-size: 14px; }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 10px 0;
   }
@@ -119,11 +137,20 @@
 </style>
 </head>
 <body>
-<div class="wrap">
+<form class="wrap login" id="login" autocomplete="on">
+  <h1>초기 수급 스크리너</h1>
+  <div class="sub">비밀번호를 입력하면 이 기기 안에서 데이터를 복호화해 보여줍니다.</div>
+  <input type="text" name="username" value="dashboard" autocomplete="username" hidden>
+  <input type="password" id="pw" autocomplete="current-password" placeholder="비밀번호" required>
+  <label><input type="checkbox" id="remember"> 이 기기에서 로그인 유지</label>
+  <button type="submit" id="go">열기</button>
+  <div class="err" id="err"></div>
+</form>
+<div class="wrap hidden" id="app">
   <header>
     <div>
       <h1>초기 수급 스크리너</h1>
-      <div class="sub" id="gen"></div>
+      <div class="sub"><span id="gen"></span> · <button type="button" class="logout" id="logout">로그아웃</button></div>
     </div>
     <select id="date" aria-label="기준일"></select>
   </header>
@@ -186,6 +213,7 @@ function level(box, label, v) {
 }
 
 const STRATS = [
+  { key: "morning", name: "아침 브리핑", desc: "전일 종가 기준. 보유 종목의 손절·익절 참고 상태와, 미보유 후보 중 진입 참고가 근처 종목입니다. 규칙 기반 참고치이며 투자 권유가 아닙니다.", morning: true },
   { key: "ai", name: "AI 브리핑", desc: "Claude가 스크리너 결과와 최근 뉴스·공시를 읽고 쓴 요약입니다. 수치는 스크리너 결과만 인용하도록 제한했지만, AI는 틀릴 수 있으니 출처를 직접 확인하세요.", ai: true },
   { key: "combo", name: "종합 관찰", desc: "백테스트를 통과한 전략의 후보만 모았습니다. 규칙 기반 결과이며 투자 권유가 아닙니다.", combo: true,
     bars: [] },
@@ -202,7 +230,8 @@ const STRATS = [
   { key: "sectors", name: "업종 추세", desc: "업종 지수의 추세 상태. 하락→전환 시도와 상승 추세 눌림 업종을 먼저 보여줍니다.", sector: true },
   { key: "backtest", name: "검증", desc: "과거 1년 동안 각 전략 신호를 다음 날 시가에 샀다고 가정한 성과입니다. 수수료·세금·슬리피지는 빠져 있습니다.", backtest: true },
 ];
-let CUR = { date: null, strat: "ai" };
+const isStrat = (x) => !x.sector && !x.combo && !x.backtest && !x.ai && !x.morning;
+let CUR = { date: null, strat: "morning" };
 
 function specific(g, key, c) {
   if (key === "quiet") {
@@ -338,6 +367,7 @@ function dayStrat(day, key) {
     cands.sort((a, b) => (b["총점"] ?? 0) - (a["총점"] ?? 0));
     return { available: !!DATA.backtest, candidates: cands, excluded_summary: {} };
   }
+  if (key === "morning") return { available: !!DATA.morning, candidates: [], excluded_summary: {} };
   if (key === "ai") return { available: true, candidates: [], excluded_summary: {} };
   if (key === "backtest") return { available: !!DATA.backtest, candidates: [], excluded_summary: {} };
   if (key === "sectors") return { available: Array.isArray(day.sectors), candidates: day.sectors || [], excluded_summary: {} };
@@ -365,7 +395,7 @@ function sectorCard(r) {
   kv(g, "52주 고가 대비", r["52주고가대비"] == null ? "-" : `${(r["52주고가대비"] * 100).toFixed(0)}%`);
   kv(g, "20일 고점 대비", pct(r["20일고점대비"]));
   k.append(g);
-  const picks = STRATS.filter((x) => !x.sector && r[`후보_${x.key}`] > 0).map((x) => `${x.name} ${r[`후보_${x.key}`]}`);
+  const picks = STRATS.filter((x) => isStrat(x) && r[`후보_${x.key}`] > 0).map((x) => `${x.name} ${r[`후보_${x.key}`]}`);
   if (picks.length) k.append(el("div", "meta", `이 업종 후보: ${picks.join(" · ")}`));
   return k;
 }
@@ -378,7 +408,8 @@ function renderTabs(day) {
     b.type = "button"; b.setAttribute("role", "tab");
     b.setAttribute("aria-selected", String(st.key === CUR.strat));
     const n = st.sector ? ds.candidates.filter((r) => SEC_ORDER[r["상태"]] <= 1).length : ds.candidates.length;
-    if (!st.backtest && !st.ai) b.append(el("span", "n", ds.available ? String(n) : "-"));
+    if (st.morning) { const mm = DATA.morning; if (mm) b.append(el("span", "n", String((mm["보유"] || []).length + (mm["진입참고_근처"] || []).length))); }
+    else if (!st.backtest && !st.ai) b.append(el("span", "n", ds.available ? String(n) : "-"));
     b.addEventListener("click", () => { CUR.strat = st.key; sync(); render(); });
     t.append(b);
     if (st.key === CUR.strat) requestAnimationFrame(() => b.scrollIntoView({ inline: "center", block: "nearest" }));
@@ -409,6 +440,7 @@ function render() {
   const s = $("stats"); s.replaceChildren();
   if (st.backtest) { renderBacktest(s); footer(m); return; }
   if (st.ai) { renderAI(s, day); footer(m); return; }
+  if (st.morning) { renderMorning(s); footer(m); return; }
   if (st.sector) {
     const cnt = (name) => ds.candidates.filter((r) => r["상태"] === name).length;
     stat(s, "전환 시도", ds.available ? String(cnt("하락→전환 시도")) : "-");
@@ -429,7 +461,7 @@ function render() {
   const tiers = ds.candidates.reduce((a, c) => (a[tierClass(c["제안등급"])]++, a), { t1: 0, t2: 0, t3: 0 });
   stat(s, "후보 종목", ds.available ? String(ds.candidates.length) : "-");
   stat(s, "최우선 관찰", ds.available ? String(tiers.t1) : "-");
-  const total = STRATS.filter((x) => !x.sector && !x.combo && !x.backtest && !x.ai).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
+  const total = STRATS.filter(isStrat).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
   stat(s, "전체 전략 합계", String(total));
 
   const l = $("list"); l.replaceChildren();
@@ -490,11 +522,82 @@ function mdToNodes(src) {
   return box;
 }
 
+function renderMorning(statsBox) {
+  const mm = DATA.morning;
+  const l = $("list"); l.replaceChildren();
+  $("excl").replaceChildren(el("span", "chip", "해당 없음"));
+  if (!mm) { l.append(el("div", "card empty", "아직 아침 브리핑이 없습니다. 평일 08:00에 만들어집니다.")); return; }
+  const hold = mm["보유"] || [], near = mm["진입참고_근처"] || [];
+  const alerts = hold.filter((h) => ["stop", "near_stop", "target"].includes(h["상태"])).length;
+  stat(statsBox, "보유 종목", String(hold.length));
+  stat(statsBox, "확인 필요", String(alerts));
+  stat(statsBox, "진입 참고 근처", String(near.length));
+
+  const head = el("div", "card");
+  head.append(el("div", "rr", `작성 ${String(mm["작성시각"]).replace("T", " ").slice(0, 16)} · 기준일 ${fmtD(mm["기준일"])} 종가`));
+  if (mm["AI"]) { head.append(el("h3", null, "오늘 체크포인트")); head.append(el("div", "ai", mm["AI"])); }
+  else if (mm["전일_브리핑_요약"]) head.append(el("div", "ai", mm["전일_브리핑_요약"]));
+  l.append(head);
+
+  l.append(el("h2", null, "보유 종목"));
+  if (!hold.length) l.append(el("div", "card empty", "등록된 보유 종목이 없습니다. 레포 시크릿 HOLDINGS 에 '종목코드,매수가,수량' 형식으로 등록하세요."));
+  for (const h of hold) {
+    const k = el("div", "card");
+    const top = el("div", "row");
+    const left = el("div");
+    left.append(el("span", "name", h["종목명"] || h["종목코드"]));
+    left.append(el("span", "code", `${h["종목코드"]} · 매수 ${num(h["매수가"])}${h["수량"] ? " × " + h["수량"] : ""}`));
+    left.append(el("span", `hs ${h["상태"]}`, h["상태설명"]));
+    top.append(left);
+    const p = el("div", `pnl ${sign(h["수익률"])}`, h["수익률"] == null ? "-" : pct(h["수익률"]));
+    p.append(el("small", null, h["평가손익"] == null ? `종가 ${num(h["종가"])}` : `${h["평가손익"] >= 0 ? "+" : ""}${num(h["평가손익"])}원`));
+    top.append(p);
+    k.append(top);
+    if (h["무효화"] != null) {
+      const lb = el("div", "lvbox");
+      const lvl = (label, v, sub) => { const d = el("div", "lv"); d.append(el("span", null, label)); d.append(el("b", null, v == null ? "-" : num(v))); if (sub) d.append(el("small", null, sub)); lb.append(d); };
+      lvl("종가", h["종가"], pct(h["전일대비"]));
+      lvl("손절 참고", h["무효화"], pct(h["손절까지"]));
+      lvl("익절 참고", h["1차저항"], h["저항까지"] == null ? null : pct(h["저항까지"]));
+      k.append(lb);
+      const g = el("dl", "grid");
+      kv(g, "MA 배열", h["MA배열"] || "-");
+      kv(g, "MA20 / MA60", `${num(h["MA20"])} / ${num(h["MA60"])}`);
+      kv(g, "5일 / 20일", `${pct(h["수익률_5일"])} / ${pct(h["수익률_20일"])}`);
+      kv(g, "20일 고점 대비", pct(h["20일고점대비"]));
+      k.append(g);
+    }
+    l.append(k);
+  }
+
+  l.append(el("h2", null, "진입 참고가 근처 (미보유)"));
+  if (!near.length) l.append(el("div", "card empty", "전일 종가 기준으로 진입 참고가 ±3% 안에 든 후보가 없습니다."));
+  for (const n of near) {
+    const k = el("div", "card");
+    const top = el("div", "row");
+    const left = el("div");
+    left.append(el("span", `tier ${n["검증통과"] ? "t1" : "t3"}`, n["검증통과"] ? "검증 통과 전략" : "검증 미통과 전략"));
+    const nm = el("span", "name", n["종목명"]);
+    nm.append(el("span", "code", `${n["종목코드"]} · ${n["시장"]}${n["업종"] ? " · " + n["업종"] : ""} · ${n["전략명"]} ${n["총점"]}점`));
+    left.append(nm);
+    top.append(left);
+    k.append(top);
+    const lb = el("div", "lvbox");
+    const lvl = (label, v, sub) => { const d = el("div", "lv"); d.append(el("span", null, label)); d.append(el("b", null, v == null ? "-" : num(v))); if (sub) d.append(el("small", null, sub)); lb.append(d); };
+    lvl("진입 참고", n["진입참고"], `종가 ${num(n["종가"])} (${pct(n["진입참고대비"])})`);
+    lvl("무효화", n["무효화"], pct(n["무효화"] / n["종가"] - 1));
+    lvl("1차 저항", n["1차저항"], n["1차저항"] ? pct(n["1차저항"] / n["종가"] - 1) : null);
+    k.append(lb);
+    k.append(el("div", "rr", `진입 참고가 기준 손익비 ${n["손익비_진입참고"] == null ? "-" : Number(n["손익비_진입참고"]).toFixed(1) + " : 1"}${n["공시_리스크"] && !String(n["공시_리스크"]).includes("확인 불가") ? " · 공시: " + n["공시_리스크"] : ""}`));
+    l.append(k);
+  }
+}
+
 function renderAI(statsBox, day) {
   const l = $("list"); l.replaceChildren();
   $("excl").replaceChildren(el("span", "chip", "해당 없음"));
   stat(statsBox, "검증 통과 후보", String(dayStrat(day, "combo").candidates.length));
-  stat(statsBox, "전체 후보", String(STRATS.filter((x) => !x.sector && !x.combo && !x.backtest && !x.ai).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0)));
+  stat(statsBox, "전체 후보", String(STRATS.filter(isStrat).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0)));
   stat(statsBox, "브리핑", day.ai_brief ? "있음" : "없음");
   const k = el("div", "card");
   if (!day.ai_brief) k.append(el("div", "empty", "이 날짜에는 AI 브리핑이 없습니다. (ANTHROPIC_API_KEY 미설정 또는 생성 전)"));
@@ -513,7 +616,7 @@ function renderBacktest(statsBox) {
   stat(statsBox, "기준선 20일", P(bt["기준선"]?.["20일"]));
   stat(statsBox, "총 신호", String(Object.values(bt["전략"]).reduce((a, v) => a + (v["신호수"] || 0), 0)));
 
-  for (const sx of STRATS.filter((x) => !x.sector && !x.backtest && !x.combo && !x.ai)) {
+  for (const sx of STRATS.filter(isStrat)) {
     const v = bt["전략"][sx.key];
     const k = el("div", "card");
     const top = el("div", "row");
@@ -570,27 +673,66 @@ function footer(m) {
   f.append(el("div", null, "공개 데이터 기반 스크리닝 결과이며 투자 권유가 아닙니다."));
 }
 
-fetch("data.json", { cache: "no-store" })
-  .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); })
-  .then((d) => {
-    DATA = d;
-    $("gen").textContent = `업데이트 ${d.generated} · ${d.days.length}거래일 보관`;
-    const sel = $("date");
-    for (const day of d.days) {
-      const n = STRATS.filter((x) => !x.sector && !x.combo && !x.backtest && !x.ai).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
-      const o = el("option", null, `${fmtD(day.date)} · ${n}종목`);
-      o.value = day.date; sel.append(o);
-    }
-    const q = new URLSearchParams(location.search);
-    const want = q.get("d");
-    CUR.date = d.days.some((x) => x.date === want) ? want : d.days[0]?.date;
-    if (STRATS.some((x) => x.key === q.get("s"))) CUR.strat = q.get("s");
-    else if (!d.days.find((x) => x.date === CUR.date)?.ai_brief) CUR.strat = "combo";
-    if (!CUR.date) { $("list").append(el("div", "card empty", "아직 결과가 없습니다.")); return; }
-    sel.value = CUR.date; render();
-    sel.addEventListener("change", () => { CUR.date = sel.value; sync(); render(); });
-  })
-  .catch((e) => { $("list").append(el("div", "card empty", `데이터를 불러오지 못했습니다 (${e.message}).`)); });
+const AAD = new TextEncoder().encode("kr-volume-screener:v1");
+const b64 = (x) => Uint8Array.from(atob(x), (c) => c.charCodeAt(0));
+const store = {
+  get: () => { try { return localStorage.getItem("krvs_pw"); } catch { return null; } },
+  set: (v) => { try { localStorage.setItem("krvs_pw", v); } catch {} },
+  del: () => { try { localStorage.removeItem("krvs_pw"); } catch {} },
+};
+
+async function decryptData(pw) {
+  const r = await fetch("data.enc.json", { cache: "no-store" });
+  if (!r.ok) throw new Error(`데이터 파일을 불러오지 못했습니다 (${r.status})`);
+  const blob = await r.json();
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey({ name: "PBKDF2", hash: "SHA-256", salt: b64(blob.salt), iterations: blob.iter },
+    base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+  let plain;
+  try {
+    plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64(blob.iv), additionalData: AAD }, key, b64(blob.ct));
+  } catch { throw new Error("비밀번호가 맞지 않습니다."); }
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+
+function start(d) {
+  DATA = d;
+  $("login").classList.add("hidden");
+  $("app").classList.remove("hidden");
+  $("gen").textContent = `업데이트 ${d.generated} · ${d.days.length}거래일 보관`;
+  const sel = $("date"); sel.replaceChildren();
+  for (const day of d.days) {
+    const n = STRATS.filter(isStrat).reduce((a, x) => a + dayStrat(day, x.key).candidates.length, 0);
+    const o = el("option", null, `${fmtD(day.date)} · ${n}종목`);
+    o.value = day.date; sel.append(o);
+  }
+  const q = new URLSearchParams(location.search);
+  const want = q.get("d");
+  CUR.date = d.days.some((x) => x.date === want) ? want : d.days[0]?.date;
+  if (STRATS.some((x) => x.key === q.get("s"))) CUR.strat = q.get("s");
+  else if (!d.morning) CUR.strat = d.days.find((x) => x.date === CUR.date)?.ai_brief ? "ai" : "combo";
+  if (!CUR.date) { $("list").append(el("div", "card empty", "아직 결과가 없습니다.")); return; }
+  sel.value = CUR.date; render();
+  sel.onchange = () => { CUR.date = sel.value; sync(); render(); };
+}
+
+async function tryLogin(pw, remember) {
+  const btn = $("go"); btn.disabled = true; btn.textContent = "여는 중…"; $("err").textContent = "";
+  try {
+    const d = await decryptData(pw);
+    if (remember) store.set(pw);
+    $("pw").value = "";
+    start(d);
+  } catch (e) {
+    store.del();
+    $("err").textContent = e.message;
+  } finally { btn.disabled = false; btn.textContent = "열기"; }
+}
+
+$("login").addEventListener("submit", (e) => { e.preventDefault(); tryLogin($("pw").value, $("remember").checked); });
+$("logout").addEventListener("click", () => { store.del(); location.replace(location.pathname); });
+const saved = store.get();
+if (saved) tryLogin(saved, true);
 </script>
 </body>
 </html>

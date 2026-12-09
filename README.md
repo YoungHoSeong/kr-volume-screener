@@ -74,3 +74,14 @@ python screener.py --date 20261208 # 특정일
 - 결과: `results/<날짜>/ai_brief.md` → 대시보드 "AI 브리핑" 탭, 텔레그램 두 번째 메시지
 - 실패해도 스크리너·대시보드는 정상 진행 (`continue-on-error`)
 - 자체 게이트웨이 사용: 시크릿 `LLM_BASE_URL`(예: `https://llm.dogspurpose.net/api/v1`), `LLM_API_KEY` 등록 시 우선 사용. 모델은 `LLM_MODEL`(기본 `claude-sonnet-4-6`). 게이트웨이 경로는 웹 검색이 없어 뉴스는 DART 공시 목록만 근거로 씀
+
+## 로그인·암호화
+
+- 대시보드 데이터(`data.enc.json`)와 레포의 결과(`results.enc`)는 시크릿 `DASHBOARD_PASSWORD`로 AES-256-GCM 암호화됩니다 (PBKDF2-SHA256 60만 회). 비밀번호가 없으면 워크플로가 평문 배포를 막고 실패합니다.
+- 브라우저는 입력한 비밀번호로 기기 안에서 복호화합니다. 서버로 비밀번호를 보내지 않습니다.
+- 로컬에서 결과 보기: `DASHBOARD_PASSWORD=... python vault.py unpack results.enc results`
+
+## 아침 브리핑 (평일 08:00 전후)
+
+- `morning.yml`이 07:35 KST에 시작 → 전일 종가 기준 보유 종목 손절·익절 참고 상태 + 진입 참고가 ±3% 후보 + AI 체크포인트
+- 보유 종목: 시크릿 `HOLDINGS`에 한 줄에 하나 `종목코드,매수가,수량,메모` (수량·메모 생략 가능)

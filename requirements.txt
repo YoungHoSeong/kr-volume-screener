@@ -1,4 +1,5 @@
-pykrx>=1.2.10
-pandas
+cryptography
 numpy
+pandas
+pykrx>=1.2.10
 requests

@@ -105,7 +105,9 @@ def main():
     backtest = json.loads(bt_path.read_text(encoding="utf-8")) if bt_path.exists() else None
     if backtest:
         backtest["판정"], backtest["월별양수비율"], backtest["통과"] = verdicts(RESULTS / "backtest" / "signals.csv", backtest)
-    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest},
+    mp = RESULTS / "morning" / "latest.json"
+    morning = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
+    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "morning": morning},
                                                ensure_ascii=False), encoding="utf-8")
     print(f"site/data.json: {len(days)}일")
 

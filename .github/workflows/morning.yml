@@ -1,0 +1,106 @@
+name: morning-brief
+
+on:
+  schedule:
+    - cron: "35 22 * * 0-4"   # 평일 07:35 KST 시작 (GitHub 스케줄 지연 감안, 08:00 전후 갱신)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: volume-screener
+  cancel-in-progress: false
+
+jobs:
+  morning:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Restore encrypted results
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: python vault.py unpack results.enc results     # 최초 1회는 평문 results/ 를 그대로 사용
+
+      - name: Morning brief
+        shell: bash
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          HOLDINGS: ${{ secrets.HOLDINGS }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TZ: Asia/Seoul
+        run: |
+          set -o pipefail
+          python morning.py 2>&1 | sed '/로그인 ID/d'
+
+      - name: Save encrypted results
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          python vault.py pack results results.enc
+          git config user.name "screener-bot"
+          git config user.email "screener-bot@users.noreply.github.com"
+          git rm -r -q --cached results 2>/dev/null || true      # 평문 results/ 는 레포에서 제거 (최초 1회)
+          grep -qx 'results/' .gitignore || echo 'results/' >> .gitignore
+          git add .gitignore results.enc
+          git diff --cached --quiet || git commit -m "morning: $(TZ=Asia/Seoul date +%Y%m%d)"
+          git pull --rebase -q || true
+          git push
+
+  build-site:
+    needs: morning
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Restore encrypted results
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: python vault.py unpack results.enc results
+
+      - name: Build encrypted site data
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          python build_site.py
+          python vault.py site site/data.json site/data.enc.json
+          test ! -e site/data.json                               # 평문 데이터가 배포되지 않게
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    needs: build-site
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
