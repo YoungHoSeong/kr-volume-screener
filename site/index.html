@@ -401,6 +401,12 @@ function card(c, strat) {
     const rv = el("div", "rr", `손익비 = 이익폭 ÷ 손실폭 — 진입 참고가에서 사면 ${rr(rrE)} (+${E0 && T0 ? ((T0 / E0 - 1) * 100).toFixed(1) : "-"}% ÷ ${E0 ? ((1 - S0 / E0) * 100).toFixed(1) : "-"}%) · 지금 가격에서 사면 ${rr(rrC)}${c["손절근거"] ? " · 손절 근거: " + c["손절근거"] : ""}`);
     if (c["진입상태"]) k.append(el("div", String(c["진입상태"]).startsWith("대기") ? "zone wait" : "zone go",
       `${c["진입상태"]}${c["2차목표"] ? ` · 목표1 ${num(c["1차저항"])} / 목표2 ${num(c["2차목표"])}` : ""}`));
+    if (c["근접저항"] || c["목표근거"] || c["저항후보"]) {
+      const why = el("div", "nearres");
+      why.textContent = [c["근접저항"] ? `바로 위 저항 ${num(c["근접저항"])}원(${c["근접저항근거"] || ""}, 진입가 ${pct(c["근접저항"] / E0 - 1)}) — 3% 이내라 목표에서 제외` : null,
+        c["목표근거"] ? `1차 저항 근거: ${c["목표근거"]}` : null, c["저항후보"] ? `위쪽 저항 후보: ${c["저항후보"]}` : null].filter(Boolean).join("\n");
+      why.style.whiteSpace = "pre-line"; k.append(why);
+    }
     if (c["손익비_판정"]) rv.prepend(el("span", `rrv ${String(c["손익비_판정"]).startsWith("양호") ? "good" : String(c["손익비_판정"]).startsWith("보통") ? "mid" : "bad"}`, `손익비 ${c["손익비_판정"]}`));
     k.append(rv);
     if (c["손익비_통과"] === false || c["손익비_통과"] === "False") k.classList.add("dim");

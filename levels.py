@@ -139,11 +139,26 @@ def candidate_levels(h: pd.DataFrame, lv: dict, cfg: S.Config) -> dict:
     if stop is None or stop >= entry:                       # 진입가 아래 구조선이 없으면 오닐 -8%
         stop = round(entry * 0.92)
     stop = max(stop, round(entry * 0.92))                     # 진입가 기준 -8% 한도
-    ups = sorted(r["목표"] for r in ex["규칙별"] if r.get("목표") and not r["규칙"].startswith(("오닐", "2R")))
-    old_t = lv.get("1차저항")
-    cands = sorted({x for x in ups + ([old_t] if old_t else []) if x > entry * 1.03})
-    target = cands[0] if cands else None
-    near = [x for x in ups + ([old_t] if old_t else []) if entry < x <= entry * 1.03]
+    a22 = ex.get("ATR22") or 0
+    if a22 and entry - stop < a22:                            # 하루 평균 변동폭보다 좁은 손절은 노이즈에 걸림
+        stop = round(max(entry - a22, entry * 0.92))
+    named = [(r["규칙"].split(" (")[0], r["목표"]) for r in ex["규칙별"]
+             if r.get("목표") and not r["규칙"].startswith(("오닐", "2R"))]
+    named += [(n, x) for n, x in (lv.get("_저항후보") or [])]
+    if not lv.get("_저항후보") and lv.get("1차저항"):
+        named.append(("가까운 저항", lv["1차저항"]))
+    above = sorted((x, n) for n, x in named if x > entry)
+    far = [(x, n) for x, n in above if x > entry * 1.03]
+    target, target_src = far[0] if far else (None, None)
+    near = [x for x, n in above if x <= entry * 1.03]
+    near_src = next((n for x, n in above if x <= entry * 1.03), None)
+    # 같은 가격대(±1%)의 근거는 합쳐서 표시
+    cand_txt = []
+    for x, n in above[:6]:
+        if cand_txt and abs(x / cand_txt[-1][0] - 1) <= 0.01:
+            cand_txt[-1][1].append(n)
+        else:
+            cand_txt.append([x, [n]])
     rr = round((target - entry) / (entry - stop), 2) if target and entry > stop else None
     verdict = ("구조 목표 없음" if rr is None else "양호" if rr >= 2 else "보통" if rr >= MIN_RR else "미달")
     if near:
@@ -156,5 +171,7 @@ def candidate_levels(h: pd.DataFrame, lv: dict, cfg: S.Config) -> dict:
         "손익비_진입참고": rr, "손익비_판정": verdict,
         "손익비_통과": rr is not None and rr >= MIN_RR and not near,
         "손절근거": ex.get("합의_손절_규칙") or "오닐 -8% 한도",
-        "근접저항": round(min(near)) if near else None,
+        "목표근거": target_src,
+        "근접저항": round(min(near)) if near else None, "근접저항근거": near_src,
+        "저항후보": " · ".join(f"{x:,.0f}원 {'/'.join(dict.fromkeys(ns))}" for x, ns in cand_txt),
     }

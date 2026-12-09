@@ -783,14 +783,17 @@ def price_levels(r: dict) -> dict:
     def ok(x):
         return x is not None and not (isinstance(x, float) and np.isnan(x))
     sup = [float(x) for x in (r.get("매물대_지지"), r.get("MA20"), r.get("MA60")) if ok(x) and float(x) < close]
-    res = [float(x) for x in (r.get("매물대_저항"), r.get("20일_박스상단"), r.get("60일고가"), r.get("MA120"))
-           if ok(x) and float(x) > close * 1.005]
+    named = [("매물대 저항", r.get("매물대_저항")), ("20일 박스 상단", r.get("20일_박스상단")),
+             ("60일 고가", r.get("60일고가")), ("120일선", r.get("MA120")), ("60일선", r.get("MA60"))]
+    named = [(n, float(x)) for n, x in named if ok(x) and float(x) > close * 1.005]
+    res = [x for _, x in named]
     stop = float(r["최근20일저점"])
     entry = max(sup) if sup else close
     if entry <= stop:
         entry = close
     target = min(res) if res else None
     out = {"진입참고": round(entry), "무효화": round(stop), "1차저항": round(target) if target else None,
+           "_저항후보": [(n, round(x)) for n, x in named],
            "손절폭_현재가": round(stop / close - 1, 4),
            "저항까지_현재가": round(target / close - 1, 4) if target else None}
     out["손익비_현재가"] = round((target - close) / (close - stop), 2) if target and close > stop else None
@@ -1102,6 +1105,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                 r["고수조건"] = ",".join(E.matched(E.expert_flags(sanitize(hists[t]))))
             except Exception:  # noqa: BLE001
                 r["고수조건"] = ""
+            r.pop("_저항후보", None)
             rr = r.get("손익비_진입참고")
             r.setdefault("손익비_판정", "양호" if rr and rr >= 2 else "보통" if rr and rr >= 1.5 else "미달")
             r.setdefault("손익비_통과", bool(rr and rr >= 1.5))
