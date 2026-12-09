@@ -730,6 +730,9 @@ async function gh(path, opt = {}) {
   if (!r.ok) {
     if (r.status === 404 && opt.allow404) return null;
     let m = ""; try { m = (await r.json()).message || ""; } catch {}
+    const need = r.headers.get("x-accepted-github-permissions");
+    if (need) m += ` (필요 권한: ${need})`;
+    m = `[${(opt.method || "GET")} ${path.split("?")[0]}] ` + m;
     const hint = r.status === 401 ? "토큰이 틀렸거나 만료됐습니다." : r.status === 403 ? `토큰 권한(이 레포 Variables·Actions 쓰기)을 확인하세요. [${DATA?.gh_token ? "시크릿 토큰" : "이 기기에 저장한 토큰"} 사용 중]` : "";
     throw new Error(`GitHub ${r.status} ${m} ${hint}`.trim());
   }
