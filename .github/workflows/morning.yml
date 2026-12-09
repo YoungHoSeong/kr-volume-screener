@@ -54,15 +54,8 @@ jobs:
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: |
-          python vault.py pack results results.enc
-          git config user.name "screener-bot"
-          git config user.email "screener-bot@users.noreply.github.com"
-          git rm -r -q --cached results 2>/dev/null || true      # 평문 results/ 는 레포에서 제거 (최초 1회)
-          grep -qx 'results/' .gitignore || echo 'results/' >> .gitignore
-          git add .gitignore results.enc
-          git diff --cached --quiet || git commit -m "morning: $(TZ=Asia/Seoul date +%Y%m%d)"
-          git pull --rebase -q || true
-          git push
+          set -o pipefail
+          bash save_results.sh "morning: $(TZ=Asia/Seoul date +%Y%m%d)" 2>&1 | sed '/로그인 ID/d'
 
       - name: Build encrypted site data             # 한 잡에서 계산·빌드·배포 (가상머신·설치 1회로 단축)
         env:

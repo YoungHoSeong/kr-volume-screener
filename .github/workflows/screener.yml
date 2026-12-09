@@ -76,15 +76,8 @@ jobs:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: |
           mkdir -p results && cp -r out/* results/
-          python vault.py pack results results.enc
-          git config user.name "screener-bot"
-          git config user.email "screener-bot@users.noreply.github.com"
-          git rm -r -q --cached results 2>/dev/null || true      # 평문 results/ 는 레포에서 제거 (최초 1회)
-          grep -qx 'results/' .gitignore || echo 'results/' >> .gitignore
-          git add .gitignore results.enc
-          git diff --cached --quiet || git commit -m "results: $(ls out)"
-          git pull --rebase -q || true
-          git push
+          set -o pipefail
+          bash save_results.sh "results: $(ls out)" 2>&1 | sed '/로그인 ID/d'
 
       - name: Notify failure
         if: failure()
