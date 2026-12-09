@@ -107,8 +107,11 @@ def expert_levels(h: pd.DataFrame, buy: float, cfg: S.Config) -> dict:
         rules.append({"규칙": "2R (손절폭의 2배)", "손절": None, "목표": round(close + 2 * (close - stop)),
                       "설명": "감수하는 손실의 2배를 첫 목표로 보는 손익비 기준", "손절까지": None,
                       "목표까지": round(2 * (close - stop) / close, 4)})
-    targets = sorted({r["목표"] for r in rules if r.get("목표") and r["목표"] > close * 1.03})
-    target = targets[0] if targets else None
+    ups = sorted((r["목표"], r["규칙"]) for r in rules if r.get("목표") and r["목표"] > close)
+    far = [u for u in ups if u[0] > close * 1.03]
+    target, target_rule = far[0] if far else (None, None)
+    near = [u for u in ups if u[0] <= close * 1.03]
+    stop_rule = next((r["규칙"] for r in rules if r.get("손절") and stop and round(stop) == r["손절"]), None)
     # 손절선 밀집도: 합의 손절 ±3% 안에 있는 규칙 수
     cluster = sum(1 for r in rules if r.get("손절") and stop and abs(r["손절"] / stop - 1) <= 0.03)
     return {
@@ -116,7 +119,8 @@ def expert_levels(h: pd.DataFrame, buy: float, cfg: S.Config) -> dict:
         "와이코프": wy,
         "ATR22": round(a22),
         "합의_손절": round(stop) if stop else None, "합의_손절_근거": why,
-        "합의_목표": round(target) if target else None,
+        "합의_목표": round(target) if target else None, "합의_목표_규칙": target_rule, "합의_손절_규칙": stop_rule,
+        "근접저항": round(near[0][0]) if near else None,
         "손절선_밀집": cluster,
         "오닐_한도초과": close < oneil,
         "앵커드VWAP": round(avwap) if avwap else None,

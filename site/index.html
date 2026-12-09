@@ -178,6 +178,7 @@
 .rules{margin-top:8px;font-size:12px}.rules summary{cursor:pointer;color:var(--muted,#888);padding:4px 0}
 .rtab{width:100%;border-collapse:collapse;margin-top:6px}.rtab th,.rtab td{padding:6px 4px;border-top:1px solid rgba(128,128,128,.2);vertical-align:top;text-align:left}
 .rtab td small{display:block;color:var(--muted,#888);margin-top:2px;line-height:1.4}.rtab td.n{white-space:pre;text-align:right;font-variant-numeric:tabular-nums}
+.nearres{display:block;margin:6px 2px 0;color:#f59e0b;font-size:12px}
 .rules .basis{display:block;margin-top:6px;color:var(--muted,#888)}
 </style>
 </head>
@@ -730,9 +731,12 @@ function renderHoldings(statsBox, append = false) {
       const lb = el("div", "lvbox");
       const lvl = (label, v, sub) => { const d = el("div", "lv"); d.append(el("span", null, label)); d.append(el("b", null, v == null ? "-" : num(v))); if (sub) d.append(el("small", null, sub)); lb.append(d); };
       lvl(String(h["가격기준"] || "").includes("장중") ? "현재가" : "종가", h["종가"], pct(h["전일대비"]));
-      lvl("손절 참고", h["무효화"], pct(h["손절까지"]));
-      lvl("익절 참고", h["1차저항"], h["저항까지"] == null ? null : pct(h["저항까지"]));
-      k.append(lb);
+      const ex0 = h["전문가"] || {};
+      const short = r => r ? r.replace(/\s*\(.*\)/, "").replace("오닐 7~8% 손절·20~25% 익절", "오닐 규칙") : "";
+      lvl("손절 참고", h["무효화"], [pct(h["손절까지"]), short(ex0["합의_손절_규칙"])].filter(Boolean).join(" · "));
+      lvl("익절 참고", h["1차저항"], [h["저항까지"] == null ? null : pct(h["저항까지"]), short(ex0["합의_목표_규칙"])].filter(Boolean).join(" · "));
+      if (ex0["근접저항"]) k.append(lb), lb.after(el("small", "nearres", `바로 위 근접 저항 ${num(ex0["근접저항"])}원 (${pct(ex0["근접저항"] / h["종가"] - 1)}) — 3% 이내라 익절 참고에서는 건너뜀`));
+      if (!lb.isConnected) k.append(lb);
       const g = el("dl", "grid");
       kv(g, "MA 배열", h["MA배열"] || "-");
       kv(g, "MA20 / MA60", `${num(h["MA20"])} / ${num(h["MA60"])}`);
