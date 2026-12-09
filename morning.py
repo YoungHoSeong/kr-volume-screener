@@ -79,7 +79,7 @@ def holding_status(r: dict) -> tuple[str, str]:
 
 def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Config) -> list[dict]:
     out = []
-    start = (datetime.strptime(base, "%Y%m%d") - timedelta(days=420)).strftime("%Y%m%d")
+    start = (datetime.strptime(base, "%Y%m%d") - timedelta(days=900)).strftime("%Y%m%d")
     for h in hold:
         t = h["종목코드"]
         row = dict(h)
@@ -140,7 +140,7 @@ def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict,
                 lv = {"진입참고": entry, "1차저항": nz(r.get("1차저항")), "손익비_진입참고": nz(r.get("손익비_진입참고"))}
                 if key != "shot" and md is not None:          # 전문가 규칙 기준으로 손절·목표 재계산
                     try:
-                        st = (datetime.strptime(base, "%Y%m%d") - timedelta(days=420)).strftime("%Y%m%d")
+                        st = (datetime.strptime(base, "%Y%m%d") - timedelta(days=900)).strftime("%Y%m%d")
                         lv.update(L.candidate_levels(S.sanitize(md.history(st, base, r["종목코드"])), dict(lv), cfg))
                         stop = lv["무효화"]
                     except Exception as e:  # noqa: BLE001

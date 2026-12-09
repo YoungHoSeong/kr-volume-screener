@@ -929,7 +929,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                      & (universe["등락률"] > cfg.s_chg_lower) & (universe["등락률"] < cfg.s_chg_upper)]
 
     # 2) 거래일 목록 + 전략 B 1차 필터 (일별 외국인·기관 순매수)
-    start = (base - timedelta(days=420)).strftime("%Y%m%d")
+    start = (base - timedelta(days=900)).strftime("%Y%m%d")   # 주봉 120주선까지 계산
     ref = md.history(start, d, "005930")
     tdays = [x.strftime("%Y%m%d") for x in ref.index]
     if not tdays or tdays[-1] != d:

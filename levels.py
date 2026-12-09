@@ -130,6 +130,19 @@ def expert_levels(h: pd.DataFrame, buy: float, cfg: S.Config) -> dict:
 MIN_RR = 1.5   # 손익비 하한 (오닐은 손실 7~8% 대 이익 20~25%, 약 3:1을 지향)
 
 
+def weekly_lines(h: pd.DataFrame) -> list[tuple[str, float]]:
+    """주봉 이동평균 (HTS 주봉 차트의 20·60·120주선). 일봉 종가를 주 단위(금요일)로 묶어 계산"""
+    try:
+        w = h["종가"].resample("W-FRI").last().dropna()
+    except Exception:  # noqa: BLE001
+        return []
+    out = []
+    for n in (20, 60, 120):
+        if len(w) >= n:
+            out.append((f"{n}주선", round(float(w.tail(n).mean()))))
+    return out
+
+
 def candidate_levels(h: pd.DataFrame, lv: dict, cfg: S.Config) -> dict:
     """스크리너 후보용: 진입참고가를 매수가로 가정해 전문가 규칙 손절·목표로 다시 잡고 손익비를 판정"""
     entry = float(lv["진입참고"])
@@ -145,6 +158,7 @@ def candidate_levels(h: pd.DataFrame, lv: dict, cfg: S.Config) -> dict:
     named = [(r["규칙"].split(" (")[0], r["목표"]) for r in ex["규칙별"]
              if r.get("목표") and not r["규칙"].startswith(("오닐", "2R"))]
     named += [(n, x) for n, x in (lv.get("_저항후보") or [])]
+    named += weekly_lines(h)
     if not lv.get("_저항후보") and lv.get("1차저항"):
         named.append(("가까운 저항", lv["1차저항"]))
     above = sorted((x, n) for n, x in named if x > entry)
