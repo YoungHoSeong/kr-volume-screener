@@ -91,6 +91,18 @@
   .pnl { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; text-align: right; }
   .pnl small { display: block; font-size: 12px; font-weight: 500; color: var(--sub); }
   .ai { white-space: pre-wrap; font-size: 14px; }
+  .hed { display: grid; grid-template-columns: 1.2fr 1.2fr .8fr 1.2fr auto; gap: 6px; align-items: center; margin: 6px 0; }
+  .hed input, .tok input { font: inherit; font-size: 15px; padding: 8px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--ink); width: 100%; min-width: 0; }
+  .hed .x { border: 0; background: none; color: var(--sub); font-size: 18px; cursor: pointer; padding: 4px 6px; }
+  .hed.hd { color: var(--sub); font-size: 11px; margin-bottom: 0; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .btn { font: inherit; font-size: 14px; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--card); color: var(--ink); cursor: pointer; min-height: 40px; }
+  .btn.pri { background: var(--ink); color: var(--bg); border-color: var(--ink); font-weight: 700; }
+  .btn[disabled] { opacity: .5; }
+  .msg { font-size: 13px; margin-top: 8px; min-height: 18px; }
+  .tok { margin-top: 10px; }
   .card {
     background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin: 10px 0;
   }
@@ -539,7 +551,12 @@ function renderMorning(statsBox) {
   else if (mm["전일_브리핑_요약"]) head.append(el("div", "ai", mm["전일_브리핑_요약"]));
   l.append(head);
 
-  l.append(el("h2", null, "보유 종목"));
+  const hh = el("div", "row"); hh.style.alignItems = "center";
+  hh.append(el("h2", null, "보유 종목"));
+  const eb = el("button", "btn", "편집"); eb.type = "button";
+  hh.append(eb); l.append(hh);
+  const editorBox = el("div"); l.append(editorBox);
+  eb.addEventListener("click", () => { editorBox.replaceChildren(); holdingsEditor(editorBox); eb.disabled = true; });
   if (!hold.length) l.append(el("div", "card empty", "등록된 보유 종목이 없습니다. 레포의 holdings.txt 에 '종목코드,매수가,수량' 형식으로 적으세요."));
   for (const h of hold) {
     const k = el("div", "card");
@@ -591,6 +608,114 @@ function renderMorning(statsBox) {
     k.append(el("div", "rr", `진입 참고가 기준 손익비 ${n["손익비_진입참고"] == null ? "-" : Number(n["손익비_진입참고"]).toFixed(1) + " : 1"}${n["공시_리스크"] && !String(n["공시_리스크"]).includes("확인 불가") ? " · 공시: " + n["공시_리스크"] : ""}`));
     l.append(k);
   }
+}
+
+// ── 보유 종목 편집: GitHub API 로 holdings.txt 수정 (토큰은 이 기기 브라우저에만 저장) ──
+const GH = { owner: "YoungHoSeong", repo: "kr-volume-screener", path: "holdings.txt", branch: "main" };
+const ghTok = {
+  get: () => { try { return localStorage.getItem("krvs_gh") || ""; } catch { return ""; } },
+  set: (v) => { try { v ? localStorage.setItem("krvs_gh", v) : localStorage.removeItem("krvs_gh"); } catch {} },
+};
+const utf8b64 = (str) => { const b = new TextEncoder().encode(str); let s = ""; for (const x of b) s += String.fromCharCode(x); return btoa(s); };
+const b64utf8 = (b) => new TextDecoder().decode(Uint8Array.from(atob(b.replace(/\n/g, "")), (c) => c.charCodeAt(0)));
+
+async function gh(path, opt = {}) {
+  const r = await fetch(`https://api.github.com/repos/${GH.owner}/${GH.repo}/${path}`, {
+    ...opt,
+    headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
+               ...(ghTok.get() ? { Authorization: `Bearer ${ghTok.get()}` } : {}), ...(opt.headers || {}) },
+  });
+  if (!r.ok) {
+    let m = ""; try { m = (await r.json()).message || ""; } catch {}
+    const hint = r.status === 401 ? "토큰이 틀렸거나 만료됐습니다." : r.status === 403 || r.status === 404 ? "토큰 권한(이 레포 Contents·Actions 쓰기)을 확인하세요." : "";
+    throw new Error(`GitHub ${r.status} ${m} ${hint}`.trim());
+  }
+  return r.status === 204 ? null : r.json();
+}
+
+function parseHold(text) {
+  const rows = [], comments = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.split("#")[0].trim();
+    if (!line) { if (raw.trim().startsWith("#")) comments.push(raw); continue; }
+    const p = line.split(",").map((x) => x.trim());
+    rows.push({ code: p[0] || "", buy: p[1] || "", qty: p[2] || "", memo: p[3] || "" });
+  }
+  return { rows, comments };
+}
+
+async function holdingsEditor(box) {
+  const card = el("div", "card"); box.append(card);
+  const msg = el("div", "msg");
+  const tokWrap = el("details", "tok");
+  tokWrap.append(el("summary", null, ghTok.get() ? "GitHub 토큰 (저장됨)" : "GitHub 토큰 설정 (최초 1회)"));
+  tokWrap.append(el("div", "disc", "github.com → Settings → Developer settings → Fine-grained tokens → Generate. Repository access: kr-volume-screener 만, Permissions: Contents(Read and write), Actions(Read and write). 토큰은 이 기기 브라우저에만 저장됩니다."));
+  const ti = el("input"); ti.type = "password"; ti.placeholder = "github_pat_…"; ti.autocomplete = "off"; ti.value = ghTok.get();
+  const tb = el("div", "btns");
+  const ts = el("button", "btn", "토큰 저장"); ts.type = "button";
+  const td = el("button", "btn", "토큰 삭제"); td.type = "button";
+  ts.onclick = () => { ghTok.set(ti.value.trim()); msg.textContent = "토큰을 이 기기에 저장했습니다."; };
+  td.onclick = () => { ghTok.set(""); ti.value = ""; msg.textContent = "토큰을 삭제했습니다."; };
+  tb.append(ts, td); tokWrap.append(ti, tb);
+  if (!ghTok.get()) tokWrap.open = true;
+  card.append(tokWrap);
+
+  const head = el("div", "hed hd");
+  for (const t of ["종목코드", "매수가", "수량", "메모", ""]) head.append(el("span", null, t));
+  const list = el("div");
+  card.append(head, list);
+  let sha = null, comments = ["# 보유 종목 — 한 줄에 하나: 종목코드,매수가,수량,메모   (수량·메모는 생략 가능, # 뒤는 주석)"];
+
+  const addRow = (r = { code: "", buy: "", qty: "", memo: "" }) => {
+    const row = el("div", "hed");
+    const mk = (v, ph, mode) => { const i = el("input"); i.value = v; i.placeholder = ph; if (mode) i.inputMode = mode; return i; };
+    const c = mk(r.code, "005930", "numeric"), b = mk(r.buy, "71000", "decimal"), q = mk(r.qty, "10", "decimal"), m = mk(r.memo, "메모");
+    const x = el("button", "x", "×"); x.type = "button"; x.title = "삭제"; x.onclick = () => row.remove();
+    row.append(c, b, q, m, x); row._get = () => ({ code: c.value.trim(), buy: b.value.trim(), qty: q.value.trim(), memo: m.value.trim() });
+    list.append(row);
+  };
+
+  const btns = el("div", "btns");
+  const add = el("button", "btn", "+ 종목 추가"); add.type = "button"; add.onclick = () => addRow();
+  const save = el("button", "btn pri", "저장"); save.type = "button";
+  const run = el("button", "btn", "저장 후 지금 반영"); run.type = "button";
+  btns.append(add, save, run); card.append(btns, msg);
+
+  try {
+    const f = await gh(`contents/${GH.path}?ref=${GH.branch}`);
+    sha = f.sha;
+    const parsed = parseHold(b64utf8(f.content));
+    if (parsed.comments.length) comments = parsed.comments;
+    parsed.rows.forEach(addRow);
+  } catch (e) { msg.textContent = `현재 목록을 불러오지 못했습니다: ${e.message}`; }
+  if (!list.children.length) addRow();
+
+  const doSave = async (dispatch) => {
+    if (!ghTok.get()) { msg.textContent = "먼저 GitHub 토큰을 저장하세요."; tokWrap.open = true; return; }
+    const rows = [...list.children].map((r) => r._get()).filter((r) => r.code || r.buy);
+    for (const r of rows) {
+      if (!/^[0-9A-Z]{6}$/.test(r.code.padStart(6, "0"))) { msg.textContent = `종목코드 확인: ${r.code}`; return; }
+      if (!(Number(r.buy.replace(/,/g, "")) > 0)) { msg.textContent = `매수가 확인: ${r.code}`; return; }
+      if (r.qty && !(Number(r.qty.replace(/,/g, "")) > 0)) { msg.textContent = `수량 확인: ${r.code}`; return; }
+      if (r.memo.includes(",") || r.memo.includes("#")) { msg.textContent = `메모에는 쉼표·# 를 쓸 수 없습니다: ${r.code}`; return; }
+    }
+    const body = comments.join("\n") + "\n" + rows.map((r) =>
+      [r.code.padStart(6, "0"), r.buy.replace(/,/g, ""), r.qty.replace(/,/g, ""), r.memo].join(",").replace(/,+$/, "")).join("\n") + "\n";
+    save.disabled = run.disabled = true; msg.textContent = "저장 중…";
+    try {
+      const res = await gh(`contents/${GH.path}`, { method: "PUT", body: JSON.stringify({
+        message: `holdings: 대시보드에서 수정 (${rows.length}종목)`, content: utf8b64(body), sha, branch: GH.branch }) });
+      sha = res.content.sha;
+      msg.textContent = `저장했습니다 (${rows.length}종목). 다음 아침 브리핑부터 반영됩니다.`;
+      if (dispatch) {
+        await gh("actions/workflows/morning.yml/dispatches", { method: "POST", body: JSON.stringify({ ref: GH.branch }) });
+        msg.textContent = `저장하고 아침 브리핑을 다시 실행했습니다. 3~5분 뒤 새로고침하면 반영됩니다.`;
+      }
+    } catch (e) { msg.textContent = `실패: ${e.message}`; }
+    finally { save.disabled = run.disabled = false; }
+  };
+  save.onclick = () => doSave(false);
+  run.onclick = () => doSave(true);
 }
 
 function renderAI(statsBox, day) {
