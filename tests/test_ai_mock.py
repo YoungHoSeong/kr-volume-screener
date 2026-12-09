@@ -40,4 +40,17 @@ def no_tools(payload):
     return {"stop_reason": "end_turn", "content": [{"type": "text", "text": "## 한 줄 요약\n검색 없음"}]}
 b2, _, _ = A.run_brief(A.build_context(Path("/tmp/scr_out")), caller=no_tools)
 assert len(c2) == 2 and "tools" not in c2[1] and "확인 불가" in c2[1]["messages"][0]["content"]
+# 게이트웨이: 다양한 data 모양에서 답 추출
+assert A.gateway_text("abc") == "abc"
+assert A.gateway_text({"content": "x"}) == "x"
+assert A.gateway_text({"content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}) == "ab"
+assert A.gateway_text({"choices": [{"message": {"content": "y"}}]}) == "y"
+assert A.gateway_text({"message": {"content": "z"}}) == "z"
+seen = {}
+def gw(system, user):
+    seen["system"], seen["user"] = system, user
+    return "## 한 줄 요약\n게이트웨이\n===TELEGRAM===\n짧은 요약"
+b3, t3, s3 = A.run_brief_gateway(A.build_context(Path("/tmp/scr_out")), caller=gw)
+assert b3.startswith("## 한 줄 요약") and t3 == "짧은 요약" and s3 == [] and "웹 검색을 쓸 수 없다" in seen["user"]
+print("ctx chars", len(seen["user"]))
 print(brief); print("---"); print(tele); print("OK")

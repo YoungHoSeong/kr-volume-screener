@@ -73,3 +73,4 @@ python screener.py --date 20261208 # 특정일
 - 모델 변경: 환경변수 `AI_MODEL` (기본 `claude-sonnet-5-5`), 검색 횟수 `AI_MAX_SEARCHES` (기본 8)
 - 결과: `results/<날짜>/ai_brief.md` → 대시보드 "AI 브리핑" 탭, 텔레그램 두 번째 메시지
 - 실패해도 스크리너·대시보드는 정상 진행 (`continue-on-error`)
+- 자체 게이트웨이 사용: 시크릿 `LLM_BASE_URL`(예: `https://llm.dogspurpose.net/api/v1`), `LLM_API_KEY` 등록 시 우선 사용. 모델은 `LLM_MODEL`(기본 `claude-sonnet-4-6`). 게이트웨이 경로는 웹 검색이 없어 뉴스는 DART 공시 목록만 근거로 씀

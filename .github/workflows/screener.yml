@@ -55,6 +55,8 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ANTHROPIC_BASE_URL: ${{ secrets.ANTHROPIC_BASE_URL }}   # 비우면 api.anthropic.com
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}               # 있으면 자체 게이트웨이 사용 (우선)
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
         run: python ai_brief.py
 
       - name: Report + Telegram

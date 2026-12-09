@@ -22,6 +22,11 @@ MODEL = os.getenv("AI_MODEL", "claude-sonnet-5-5")
 MAX_SEARCHES = int(os.getenv("AI_MAX_SEARCHES", "8"))
 SPLIT = "===TELEGRAM==="
 
+# 자체 LLM 게이트웨이 (OpenAI 유사 형식, 웹 검색 없음). LLM_BASE_URL 이 있으면 이쪽을 쓴다.
+GW_URL = os.getenv("LLM_BASE_URL", "").rstrip("/")
+GW_MODEL = os.getenv("LLM_MODEL", "claude-sonnet-4-6")
+GW_TIMEOUT = 130                                          # 게이트웨이 앞단 120초 + 여유
+
 STRATS = [("pullback", "눌림목", "candidates_pullback.csv"), ("surge", "거래량 급증", "candidates.csv"),
           ("quiet", "조용한 매집", "candidates_quiet.csv"), ("dryup", "거래량 고갈 후 첫 증가", "candidates_dryup.csv"),
           ("reversal", "추세 전환", "candidates_reversal.csv")]
@@ -113,6 +118,51 @@ def call_claude(payload: dict) -> dict:
     return r.json()
 
 
+def gateway_text(data) -> str:
+    """게이트웨이 응답 data 에서 답 글자를 꺼낸다 (형식 변화에 견디도록 여러 모양 지원)"""
+    if isinstance(data, str):
+        return data
+    if isinstance(data, dict):
+        for k in ("content", "text", "answer", "message", "output"):
+            v = data.get(k)
+            if isinstance(v, str):
+                return v
+            if isinstance(v, dict) and isinstance(v.get("content"), str):
+                return v["content"]
+            if isinstance(v, list):
+                return "".join(b.get("text", "") if isinstance(b, dict) else str(b) for b in v)
+        ch = data.get("choices")
+        if isinstance(ch, list) and ch:
+            m = ch[0].get("message") or {}
+            if isinstance(m.get("content"), str):
+                return m["content"]
+    raise RuntimeError(f"게이트웨이 응답에서 답을 찾지 못함: {str(data)[:300]}")
+
+
+def call_gateway(system: str, user: str, max_tokens: int = 6000) -> str:
+    import requests
+    r = requests.post(f"{GW_URL}/chat/completions", timeout=GW_TIMEOUT,
+                      headers={"Authorization": f"Bearer {os.environ['LLM_API_KEY']}"},
+                      json={"model": GW_MODEL, "maxTokens": max_tokens, "temperature": 0.3,
+                            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+    if r.status_code >= 400:
+        raise RuntimeError(f"게이트웨이 {r.status_code}: {r.text[:300]}")
+    body = r.json()
+    if str(body.get("code", "200")) != "200":
+        raise RuntimeError(f"게이트웨이 오류 code={body.get('code')} message={body.get('message')}")
+    return gateway_text(body.get("data"))
+
+
+def run_brief_gateway(ctx: dict, caller=call_gateway) -> tuple[str, str, list[dict]]:
+    user = ("아래는 오늘 스크리너 결과 JSON 이다. 규칙과 형식대로 브리핑을 써라. "
+            "이번 실행은 웹 검색을 쓸 수 없다. 뉴스·공시 항목은 입력의 공시_목록만 근거로 쓰고, 없으면 '확인 불가'로 표시하라. "
+            "검증 통과 전략 후보를 먼저, 그다음 나머지 전략 후보 중 눈여겨볼 것만 다뤄라. 후보가 없으면 업종 맥락 위주로 짧게.\n\n"
+            + json.dumps(ctx, ensure_ascii=False, default=str, separators=(",", ":")))
+    full = caller(SYSTEM, user).strip()
+    brief, tele = (full.split(SPLIT, 1) + [""])[:2] if SPLIT in full else (full, "")
+    return brief.strip(), tele.strip(), []
+
+
 def run_brief(ctx: dict, caller=call_claude) -> tuple[str, str, list[dict]]:
     user = ("아래는 오늘 스크리너 결과 JSON 이다. 규칙과 형식대로 브리핑을 써라. "
             "검증 통과 전략 후보를 먼저, 그다음 나머지 전략 후보 중 눈여겨볼 것만 다뤄라. 후보가 없으면 업종 맥락 위주로 짧게.\n\n"
@@ -158,12 +208,13 @@ def main():
     ap.add_argument("dir", nargs="?")
     a = ap.parse_args()
     d = Path(a.dir) if a.dir else sorted(p for p in Path("out").iterdir() if p.is_dir())[-1]
-    if not os.getenv("ANTHROPIC_API_KEY"):
-        print("ANTHROPIC_API_KEY 없음 — AI 브리핑 생략", file=sys.stderr)
+    use_gw = bool(GW_URL and os.getenv("LLM_API_KEY"))
+    if not use_gw and not os.getenv("ANTHROPIC_API_KEY"):
+        print("LLM_BASE_URL/LLM_API_KEY 또는 ANTHROPIC_API_KEY 없음 — AI 브리핑 생략", file=sys.stderr)
         return
     try:
         ctx = build_context(d)
-        brief, tele, src = run_brief(ctx)
+        brief, tele, src = run_brief_gateway(ctx) if use_gw else run_brief(ctx)
     except Exception as e:  # noqa: BLE001
         print(f"AI 브리핑 실패: {e!r}", file=sys.stderr)
         return
@@ -172,7 +223,7 @@ def main():
         return
     if src:
         brief += "\n\n### 출처\n" + "\n".join(f"- [{s['title']}]({s['url']})" for s in src[:15])
-    brief += f"\n\n_모델: {MODEL}_"
+    brief += f"\n\n_모델: {GW_MODEL + ' (게이트웨이, 웹 검색 없음)' if use_gw else MODEL}_"
     (d / "ai_brief.md").write_text(brief, encoding="utf-8")
     (d / "ai_telegram.txt").write_text(tele or brief[:1200], encoding="utf-8")
     print(f"AI 브리핑 작성: {d / 'ai_brief.md'} ({len(brief)}자, 출처 {len(src)})", file=sys.stderr)
