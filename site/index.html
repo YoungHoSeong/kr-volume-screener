@@ -673,7 +673,7 @@ function renderMorning(statsBox) {
 // ── 보유 종목 편집: GitHub Actions 변수 HOLDINGS 수정 (커밋 없음, 토큰은 이 기기 브라우저에만 저장) ──
 const GH = { owner: "YoungHoSeong", repo: "kr-volume-screener", varName: "HOLDINGS", branch: "main" };
 const ghTok = {
-  get: () => { let v = ""; try { v = localStorage.getItem("krvs_gh") || ""; } catch {} return v || DATA?.gh_token || ""; },
+  get: () => { if (DATA?.gh_token) return DATA.gh_token; try { return localStorage.getItem("krvs_gh") || ""; } catch { return ""; } },
   shared: () => !!DATA?.gh_token,
   set: (v) => { try { v ? localStorage.setItem("krvs_gh", v) : localStorage.removeItem("krvs_gh"); } catch {} },
 };
@@ -687,7 +687,7 @@ async function gh(path, opt = {}) {
   if (!r.ok) {
     if (r.status === 404 && opt.allow404) return null;
     let m = ""; try { m = (await r.json()).message || ""; } catch {}
-    const hint = r.status === 401 ? "토큰이 틀렸거나 만료됐습니다." : r.status === 403 ? "토큰 권한(이 레포 Variables·Actions 쓰기)을 확인하세요." : "";
+    const hint = r.status === 401 ? "토큰이 틀렸거나 만료됐습니다." : r.status === 403 ? `토큰 권한(이 레포 Variables·Actions 쓰기)을 확인하세요. [${DATA?.gh_token ? "시크릿 토큰" : "이 기기에 저장한 토큰"} 사용 중]` : "";
     throw new Error(`GitHub ${r.status} ${m} ${hint}`.trim());
   }
   return r.status === 204 ? null : r.json();
@@ -975,6 +975,7 @@ async function decryptData(pw) {
 
 function start(d) {
   DATA = d;
+  if (d.gh_token) { try { localStorage.removeItem("krvs_gh"); } catch {} }
   $("login").classList.add("hidden");
   $("app").classList.remove("hidden");
   $("gen").textContent = `업데이트 ${d.generated} · ${d.days.length}거래일 보관`;
