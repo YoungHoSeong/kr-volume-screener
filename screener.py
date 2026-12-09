@@ -909,6 +909,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     except Exception as e:  # noqa: BLE001
         print(f"  업종 종목 목록 실패: {e!r}", file=sys.stderr)
         members = []
+    out_dir.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(members).to_csv(out_dir / "sector_members.csv", index=False, encoding="utf-8-sig")
 
     _write(out_dir, d, cfg, res_a, excluded, calendar_flags(base),

@@ -104,6 +104,7 @@ class Mock:
 
 
 out = Path("/tmp/scr_out")
+import shutil; shutil.rmtree(out, ignore_errors=True)   # 출력 폴더가 없을 때도 동작하는지 확인
 S.run(D, out, S.Config(), Mock(), None)
 
 
