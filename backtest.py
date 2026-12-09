@@ -132,7 +132,7 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
         "dryup": uni[(v >= cfg.d_min_value) & (c > cfg.d_chg_lower) & (c < cfg.d_chg_upper)].index,
         "reversal": uni[(v >= cfg.r_min_value) & (c > cfg.r_chg_lower) & (c < cfg.r_chg_upper)].index,
         "pullback": uni[(v >= cfg.p_min_value) & (c > cfg.chg_lower) & (c < cfg.chg_upper)].index,
-        "shot": uni[(v >= cfg.s_min_value) & (c > cfg.s_chg_lower) & (c < cfg.s_chg_upper)].index,
+        "shot": uni[(v >= cfg.s_prefilter_value) & (c > cfg.s_chg_lower) & (c < cfg.s_chg_upper)].index,
     }
     streak = comb.apply(S.streak_from_end, axis=1)
     sum10 = comb.sum(axis=1)

@@ -79,7 +79,10 @@ class Config:
     p_max_above_ma20: float = 0.03               # MA60 ≤ 종가 ≤ MA20 × 1.03
     p_max_vol_5v20: float = 0.9                  # 최근 5일 평균 거래량 / 그 이전 20일 평균 ≤ 0.9
     # 전략 F: 슈팅 후 첫 눌림 (하락 추세 끝 대량 장대양봉 → 조정)
-    s_min_value: int = 3_000_000_000
+    s_prefilter_value: int = 300_000_000         # 당일 거래대금 3억 이상만 이력 조회 (속도용 1차 필터)
+    s_min_shot_value: int = 2_000_000_000        # 슈팅일 거래대금 20억 이상
+    s_min_value_mult: float = 5.0                # 슈팅일 거래대금 ≥ 직전 20일 평균 × 5
+    s_min_avg_value: int = 300_000_000           # 최근 20일 평균 거래대금 3억 이상 (최소 유동성)
     s_chg_lower: float = -7.0
     s_chg_upper: float = 5.0
     s_min_jump: float = 0.10                     # 슈팅일 일간 상승률 +10% 이상
@@ -557,6 +560,8 @@ def shot_metrics(h: pd.DataFrame, cfg: Config) -> dict:
         base = v[k - 20:k].mean()
         if jump < cfg.s_min_jump or base <= 0 or v[k] < cfg.s_min_vol_mult * base:
             continue
+        val = c * v                                                          # 거래대금 근사 (종가 × 거래량)
+        base_val = val[k - 20:k].mean()
         hi52 = hi[max(0, k - 250):k].max()
         mid = (o[k] + c[k]) / 2 if o[k] > 0 else c[k - 1] + (c[k] - c[k - 1]) / 2
         post_hi = hi[k:].max()
@@ -569,17 +574,24 @@ def shot_metrics(h: pd.DataFrame, cfg: Config) -> dict:
             "조정거래량비": round(float(post_vol / v[k]), 3),
             "슈팅전_52주고가대비": round(float(c[k - 1] / hi52), 4) if hi52 > 0 else None,
             "슈팅전_MA120아래": bool(c[k - 1] < ma120[k - 1]),
+            "슈팅거래대금": round(float(val[k])),
+            "슈팅거래대금배수": round(float(val[k] / base_val), 2) if base_val > 0 else None,
+            "평균거래대금_20일": round(float(val[-20:].mean())),
         }
     return none
 
 
 def shot_reject(r: dict, cfg: Config) -> str | None:
-    if r["거래대금"] < cfg.s_min_value:
-        return "거래대금 부족"
     if not (cfg.s_chg_lower < r["등락률"] < cfg.s_chg_upper):
         return "등락률 범위 밖"
     if r.get("슈팅일") is None:
         return "최근 슈팅 없음"
+    if r["슈팅거래대금"] < cfg.s_min_shot_value:
+        return "슈팅일 거래대금 20억 미만"
+    if (r.get("슈팅거래대금배수") or 0) < cfg.s_min_value_mult:
+        return "슈팅일 거래대금 배수 부족"
+    if r["평균거래대금_20일"] < cfg.s_min_avg_value:
+        return "평소 거래대금 3억 미만"
     if not r["슈팅전_MA120아래"] or (r["슈팅전_52주고가대비"] or 1) > cfg.s_pre_max_hi52:
         return "슈팅 전 하락 추세 아님"
     if not (cfg.s_pull_min <= r["슈팅후고점대비"] <= cfg.s_pull_max):
@@ -826,7 +838,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                      & (universe["등락률"] > cfg.r_chg_lower) & (universe["등락률"] < cfg.r_chg_upper)]
     pre_e = universe[(universe["거래대금"] >= cfg.p_min_value)
                      & (universe["등락률"] > cfg.chg_lower) & (universe["등락률"] < cfg.chg_upper)]
-    pre_f = universe[(universe["거래대금"] >= cfg.s_min_value)
+    pre_f = universe[(universe["거래대금"] >= cfg.s_prefilter_value)
                      & (universe["등락률"] > cfg.s_chg_lower) & (universe["등락률"] < cfg.s_chg_upper)]
 
     # 2) 거래일 목록 + 전략 B 1차 필터 (일별 외국인·기관 순매수)
@@ -1026,7 +1038,7 @@ STRATEGIES = {
                  "파일": "candidates_reversal.csv"},
     "pullback": {"이름": "눌림목", "설명": "상승 추세(정배열·60일 +15%↑)에서 20일 고점 대비 5~15% 조정받아 MA20~MA60에서 거래량이 줄어든 종목",
                  "파일": "candidates_pullback.csv"},
-    "shot": {"이름": "슈팅 후 첫 눌림", "설명": "하락 추세 끝에서 대량 거래 장대양봉(+10%↑, 거래량 5배↑)이 나온 뒤 2~15일 조정 중이며 장대양봉 절반 위를 지키는 종목",
+    "shot": {"이름": "슈팅 후 첫 눌림", "설명": "하락 추세 끝에서 평소의 5배 넘는 거래량·거래대금(20억↑)을 동반한 장대양봉(+10%↑)이 나온 뒤 2~15일 조정 중이며 장대양봉 절반 위를 지키는 종목",
              "파일": "candidates_shot.csv"},
 }
 
