@@ -367,7 +367,8 @@ function card(c, strat) {
 
   const top = el("div", "row");
   const left = el("div");
-  left.append(el("span", `tier ${tierClass(c["제안등급"])}`, c["제안등급"] || ""));
+  const rrFail = c["손익비_통과"] === false || c["손익비_통과"] === "False";
+  left.append(rrFail ? el("span", "tier t3", "관찰 보류 · 손익비") : el("span", `tier ${tierClass(c["제안등급"])}`, c["제안등급"] || ""));
   const nm = el("span", "name", c["종목명"]);
   nm.append(el("span", "code", `${c["종목코드"]} · ${c["시장"]}${c["업종"] ? " · " + c["업종"] : ""}`));
   left.append(nm);

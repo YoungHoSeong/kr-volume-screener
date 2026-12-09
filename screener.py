@@ -1106,7 +1106,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
             r.setdefault("손익비_판정", "양호" if rr and rr >= 2 else "보통" if rr and rr >= 1.5 else "미달")
             r.setdefault("손익비_통과", bool(rr and rr >= 1.5))
             r.update(scorer(r))
-            r["제안등급"] = tierer(r)
+            r["제안등급"] = tierer(r) if r.get("손익비_통과", True) else "관찰 보류(손익비)"
             out.append(r)
         return sorted(out, key=lambda x: (not x.get("손익비_통과"), -x["총점"]))
 
