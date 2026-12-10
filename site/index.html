@@ -75,6 +75,12 @@
   .regime .rg-do { grid-column: 1 / -1; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink); line-height: 1.6; }
   .regimes { display: grid; grid-template-columns: 1fr; gap: 0; }
   .pp-intro { margin-top: 0; }
+  .wgrp { margin-top: 20px; } .wgrp > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 17px; }
+  .wgrp > summary::-webkit-details-marker { display: none; }
+  .wgrp > summary::after { content: "접기"; margin-left: auto; font-size: 12px; color: var(--sub); }
+  .wgrp:not([open]) > summary::after { content: "펼치기"; }
+  .wgrp > summary .n { font-size: 13px; color: var(--sub); font-weight: 600; }
+  .wg-desc { margin-top: 4px; }
   .plan { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); }
   .plan-h b { display: block; font-size: 15px; } .plan-h span { display: block; font-size: 12px; color: var(--sub); margin-top: 2px; line-height: 1.5; }
   .plan-t { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
@@ -796,6 +802,7 @@ function mergedCard(it, day) {
   const st = STRATS.find((x) => x.key === it.primary.key);
   const cd = card(it.primary.c, st);
   const isBuy = BUY().includes(it.primary.key) && rrOk(it.primary.c);
+  if (!isBuy) cd.querySelector(".plan")?.remove();          // 관찰 종목에는 매수 수량을 제안하지 않는다
   const tier = cd.querySelector(".tier");
   if (tier) {
     const bottom = it.ents.some((e) => e.key === "bottom");
@@ -1016,7 +1023,29 @@ function render() {
       d.append(mdToNodes(String(day.ai_brief).split("===TELEGRAM===")[0])); l.append(d);
     }
     if (!list.length) l.append(el("div", "card empty", CUR.strat === "buy" ? "이날은 검증 통과 패턴에서 손익비를 넘는 종목이 없었습니다." : "관찰 종목이 없습니다."));
-    for (const it of list) l.append(mergedCard(it, day));
+    if (CUR.strat === "buy") for (const it of list) l.append(mergedCard(it, day));
+    else {
+      // 관찰은 왜 관찰인지에 따라 묶어서 보여 준다 (바닥 패턴만 위에 몰리지 않게)
+      const G = [
+        ["rr", "검증 패턴 · 손익비 미달", "눌림목·고갈 후 첫 증가지만 지금 자리에서는 손익비 1.5 미만. 가격이 진입 자리로 오면 매수 후보로 올라옵니다."],
+        ["bottom", "바닥 패턴", "쌍바닥·역헤드앤숄더·슈팅 후 바닥 다짐. 규칙만으로는 수익이 안 나서 차트를 직접 보고 고르는 관찰 목록입니다."],
+        ["shot", "바닥 슈팅 · 슈팅 후 눌림", "바닥권 장대양봉 이후 흐름을 지켜보는 종목. 바닥을 다지면 바닥 패턴으로 넘어갑니다."],
+        ["etc", "기타 관찰 패턴", "거래량 급증·조용한 매집·추세 전환. 백테스트에서 효과가 불분명했던 패턴입니다."]];
+      const gOf = (it) => it.ents.some((e) => e.key === "bottom") ? "bottom"
+        : it.ents.some((e) => e.key === "shot" || e.key === "shotwatch") ? "shot"
+        : it.ents.some((e) => BUY().includes(e.key)) ? "rr" : "etc";
+      const by = Object.fromEntries(G.map(([k]) => [k, []]));
+      for (const it of list) by[gOf(it)].push(it);
+      l.append(el("div", "rr", G.map(([k, nm]) => `${nm} ${by[k].length}`).join(" · ")));
+      for (const [k, nm, ds] of G) {
+        if (!by[k].length) continue;
+        const d = el("details", "wgrp"); d.open = true;
+        const sm = el("summary"); sm.append(el("b", null, nm)); sm.append(el("span", "n", String(by[k].length))); d.append(sm);
+        d.append(el("div", "rr wg-desc", ds));
+        for (const it of by[k]) d.append(mergedCard(it, day));
+        l.append(d);
+      }
+    }
     $("excl").replaceChildren(el("span", "chip", "전략별 제외 사유는 검증 탭 참고"));
     footer(m);
     return;
