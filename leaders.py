@@ -8,7 +8,7 @@
 - 트렌드 템플릿 충족 + RS 80 이상 → 주도주.
 
 테마
-- 네이버 금융 테마 분류(테마명·소속 종목)를 가져와, 소속 종목의 1·5·20일 평균 등락률, 거래대금 증가,
+- 네이버 증권 테마 분류(테마명·소속 종목, m.stock.naver.com 테마 API)를 가져와, 소속 종목의 1·5·20일 평균 등락률, 거래대금 증가,
   주도주 비율로 테마 강도를 매긴다. 테마 안 대장주 = RS·거래대금 상위.
 - 네이버 페이지 구조가 바뀌면 테마는 비어 있게 된다(다른 기능에는 영향 없음).
 """
@@ -63,30 +63,29 @@ def rank_rs(raw: dict[str, float]) -> dict[str, int]:
 
 
 # ---------------------------------------------------------------- 테마 (네이버 금융)
-def fetch_themes(max_pages: int = 8, sleep: float = 0.3) -> dict[str, list[str]]:
-    """{테마명: [종목코드,...]}  실패하면 빈 dict"""
+def fetch_themes(sleep: float = 0.2) -> dict[str, list[str]]:
+    """{테마명: [종목코드,...]}  네이버 증권 테마 API. 실패하면 빈 dict"""
     import requests
+    base = "https://m.stock.naver.com/api/stocks/theme"
     out: dict[str, list[str]] = {}
     try:
-        links = []
-        for page in range(1, max_pages + 1):
-            r = requests.get(f"https://finance.naver.com/sise/theme.naver?&page={page}", headers=UA, timeout=15)
-            r.encoding = "euc-kr"
-            found = re.findall(r'href="/sise/sise_group_detail\.naver\?type=theme&no=(\d+)"[^>]*>([^<]+)</a>', r.text)
-            if not found:
+        groups, page = [], 1
+        while True:
+            j = requests.get(f"{base}?page={page}&pageSize=100", headers=UA, timeout=15).json()
+            gs = j.get("groups") or []
+            groups += gs
+            if not gs or len(groups) >= int(j.get("totalCount") or 0):
                 break
-            links += found
+            page += 1
             time.sleep(sleep)
-        seen = set()
-        for no, name in links:
-            if no in seen:
-                continue
-            seen.add(no)
-            r = requests.get(f"https://finance.naver.com/sise/sise_group_detail.naver?type=theme&no={no}", headers=UA, timeout=15)
-            r.encoding = "euc-kr"
-            codes = list(dict.fromkeys(re.findall(r'/item/main\.naver\?code=(\d{6})', r.text)))
-            if codes:
-                out[name.strip()] = codes
+        for g in groups:
+            try:
+                j = requests.get(f"{base}/{g['no']}?page=1&pageSize=100", headers=UA, timeout=15).json()
+                codes = [s["itemCode"] for s in (j.get("stocks") or []) if re.fullmatch(r"\d{6}", str(s.get("itemCode", "")))]
+                if codes:
+                    out[str(g["name"]).strip()] = codes
+            except Exception:  # noqa: BLE001
+                pass
             time.sleep(sleep)
     except Exception as e:  # noqa: BLE001
         print(f"  테마 수집 실패: {e!r}", file=sys.stderr)
