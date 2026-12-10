@@ -981,6 +981,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
                 ("8-집중분할 8-집중 + 분할 매수·매도", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "split": True}),
                 ("7-집중 7번 + 6종목 집중", {"only": TWO, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE}),
                 ("18 8-집중 + 진입가 지정가 통일", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "limit_all": True}),
+                ("18-A 단기 스윙 A + 진입가 지정가 통일", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True}),
                 ("16 단기 스윙 A (8-집중 기반, +1R 절반·10일선)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("17 단기 스윙 B (8-집중 기반, 1차 저항 전량)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "B"}),
                 ("16-7 단기 스윙 A (눌림목+고갈후증가)", {"only": TWO, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
