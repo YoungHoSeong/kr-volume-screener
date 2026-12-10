@@ -1668,7 +1668,8 @@ function renderTracking() {
   if (!t) { l.append(el("div", "card empty", "추적 기록이 아직 없습니다. 다음 스크리너 실행(평일 18:30)부터 손익비 통과 종목이 자동 기록됩니다.")); return; }
   const e = t["전체"];
   const head = el("div", "card");
-  head.append(el("div", "rr", `${t["시작일"] ? fmtD(String(t["시작일"])) : "-"}부터 · 등록 ${e["등록"]} · 체결 ${e["체결"]} · 보유 중 ${e["보유중"]} · 종료 ${e["종료"]} · 미체결 ${e["미체결"]}`));
+  head.append(el("div", "rr", `${t["시작일"] ? fmtD(String(t["시작일"])) : "-"}부터 · 등록 ${e["등록"]} · 체결 ${e["체결"]} · 채점 중 ${e["보유중"]} · 종료 ${e["종료"]} · 미체결 ${e["미체결"]}`));
+  head.append(el("div", "rr", "실제 매매나 가상 매매 계좌가 아니라, 매일 후보를 1건씩 기록해 규칙대로 샀다면 어떻게 됐을지 채점하는 기록입니다. '채점 중'은 가상으로 체결된 뒤 아직 손절·익절·기간 만료가 나오지 않은 건입니다."));
   head.append(el("div", "rr", `종료 기준 승률 ${e["승률"] == null ? "-" : Math.round(e["승률"] * 100) + "%"} · 평균 ${P(e["평균수익률"])} · 평균 R ${e["평균R"] ?? "-"} · 지수대비 ${P(e["지수대비"])} · 목표 ${e["목표도달"]} / 손절 ${e["손절"]}`));
   const tb = el("table", "bt"); const hr = el("tr");
   ["전략", "종료", "승률", "평균", "평균R", "지수대비", "실전 판정"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
@@ -1687,7 +1688,7 @@ function renderTracking() {
     const tr = el("tr");
     const c1 = el("td"); c1.append(el("b", null, r["종목명"])); c1.append(el("small", null, `${fmtD(r["신호일"])} · ${r["전략명"]}${r["고수조건"] ? " · " + r["고수조건"] : ""}`)); tr.append(c1);
     tr.append(el("td", "n", `${num(r["진입참고"])}\n${num(r["손절"])}\n${num(r["목표"])}`));
-    tr.append(el("td", null, r["상태"] + (r["청산사유"] ? `\n${r["청산사유"]}` : "")));
+    tr.append(el("td", null, (r["상태"] === "보유" ? "채점 중" : r["상태"]) + (r["청산사유"] ? `\n${r["청산사유"]}` : "")));
     tr.append(el("td", `n ${sign(r["수익률"])}`, r["수익률"] == null ? "-" : `${P(r["수익률"])}\nR ${r["R"] ?? "-"}`));
     tb2.append(tr);
   }
