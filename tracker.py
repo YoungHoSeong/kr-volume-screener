@@ -22,15 +22,16 @@ from pathlib import Path
 
 import pandas as pd
 
+import regime as RG
 import screener as S
 
 OUT, RES = Path("out"), Path("results")
 TRK = RES / "tracking"
 WAIT_DAYS, HOLD_DAYS, DEDUP_DAYS = 10, 20, 10
-STRATS = [("pullback", "눌림목", "candidates_pullback.csv"), ("surge", "거래량 급증", "candidates.csv"),
+STRATS = [("bottom", "바닥 패턴 완성", "candidates_bottom.csv"), ("pullback", "눌림목", "candidates_pullback.csv"), ("surge", "거래량 급증", "candidates.csv"),
           ("quiet", "조용한 매집", "candidates_quiet.csv"), ("dryup", "거래량 고갈 후 첫 증가", "candidates_dryup.csv"),
           ("reversal", "추세 전환", "candidates_reversal.csv"), ("shot", "슈팅 후 첫 눌림", "candidates_shot.csv")]
-COLS = ["신호일", "전략", "전략명", "종목코드", "종목명", "시장", "신호종가", "진입참고", "손절", "목표", "진입방식",
+COLS = ["신호일", "전략", "전략명", "구분", "국면", "청산방식", "종목코드", "종목명", "시장", "신호종가", "진입참고", "손절", "목표", "진입방식",
         "손익비", "고수조건", "총점", "상태", "체결일", "체결가", "청산일", "청산가", "청산사유", "수익률", "R", "지수수익률",
         "최근가", "최근일"]
 
@@ -82,6 +83,16 @@ def register(picks: pd.DataFrame, day: str) -> pd.DataFrame:
                         "목표": float(tgt), "진입방식": "대기" if close > entry * 1.03 else "다음날시가",
                         "손익비": nz(r.get("손익비_진입참고")), "고수조건": nz(r.get("고수조건")) or "",
                         "총점": nz(r.get("총점")), "상태": "대기"})
+    try:
+        meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+        regs = {k: v.get("국면") for k, v in (meta.get("국면") or {}).items()}
+    except Exception:  # noqa: BLE001
+        regs = {}
+    for r in new:
+        rg = regs.get(r["시장"])
+        r["국면"] = rg
+        r["구분"] = "매수 후보" if r["전략"] in RG.BUY_PATTERNS else "관찰"
+        r["청산방식"] = "추적" if rg == "상승장" else "목표"
     log(f"  {day} 신규 등록 {len(new)}건")
     return pd.concat([picks, pd.DataFrame(new)], ignore_index=True) if new else picks
 
@@ -106,17 +117,30 @@ def score_one(r: dict, h: pd.DataFrame, ib: pd.DataFrame | None) -> dict:
         fill = (p, float(h["시가"].iloc[p]))
     k0, px = fill
     r.update(체결일=h.index[k0].strftime("%Y%m%d"), 체결가=round(px, 2), 상태="보유")
+    trail = r.get("청산방식") == "추적"                         # 상승장: 샹들리에 추적 손절, 고정 목표 없음, 최대 40일
+    hold = 40 if trail else HOLD_DAYS
+    atr = None
+    if trail:
+        seg = h.iloc[max(0, k0 - 22):k0]
+        if len(seg) >= 5:
+            pc = seg["종가"].shift(1)
+            atr = float(pd.concat([seg["고가"] - seg["저가"], (seg["고가"] - pc).abs(), (seg["저가"] - pc).abs()], axis=1).max(axis=1).mean())
+    init_stop, peak = stop, px
     exit_ = None
-    for k in range(k0, min(k0 + HOLD_DAYS, len(h))):
+    for k in range(k0, min(k0 + hold, len(h))):
         o, hi, lo = (float(h[c].iloc[k]) for c in ("시가", "고가", "저가"))
+        tag = "손절" if stop <= init_stop else "추적손절"
         if k > k0 and o <= stop:
-            exit_ = (k, o, "손절(갭)"); break
+            exit_ = (k, o, tag + "(갭)"); break
         if lo <= stop:
-            exit_ = (k, stop, "손절"); break
-        if hi >= tgt:
+            exit_ = (k, stop, tag); break
+        if not (trail and atr) and hi >= tgt:
             exit_ = (k, max(o, tgt) if k > k0 else tgt, "목표"); break
-    if exit_ is None and k0 + HOLD_DAYS <= len(h):
-        k = k0 + HOLD_DAYS - 1
+        if trail and atr:
+            peak = max(peak, hi)
+            stop = max(stop, peak - 3 * atr)
+    if exit_ is None and k0 + hold <= len(h):
+        k = k0 + hold - 1
         exit_ = (k, float(h["종가"].iloc[k]), "기간만료")
     last_k = exit_[0] if exit_ else len(h) - 1
     last_px = exit_[1] if exit_ else float(h["종가"].iloc[-1])
@@ -179,6 +203,8 @@ def summarize(picks: pd.DataFrame) -> dict:
 
     out = {"갱신": datetime.now().isoformat(timespec="minutes"), "시작일": picks["신호일"].min() if len(picks) else None,
            "전체": block(picks), "전략별": {}, "고수조건별": {},
+           "구분별": {g: block(picks[picks["구분"] == g]) for g in ("매수 후보", "관찰") if "구분" in picks and (picks["구분"] == g).any()},
+           "국면별": {g: block(picks[picks["국면"] == g]) for g in ("상승장", "횡보장", "하락장") if "국면" in picks and (picks["국면"] == g).any()},
            "판단기준": "종료 30건 이상, 지수대비 +, 평균R +일 때 '실전 검증 통과'로 본다"}
     for key, name, _ in STRATS:
         sub = picks[picks["전략"] == key]

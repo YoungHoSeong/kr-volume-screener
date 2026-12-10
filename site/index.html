@@ -180,6 +180,9 @@
 .rtab td small{display:block;color:var(--muted,#888);margin-top:2px;line-height:1.4}.rtab td.n{white-space:pre;text-align:right;font-variant-numeric:tabular-nums}
 .rrv{display:inline-block;margin-right:6px;padding:1px 6px;border-radius:6px;font-weight:600}.rrv.good{background:rgba(34,197,94,.15);color:#22c55e}.rrv.mid{background:rgba(245,158,11,.15);color:#f59e0b}.rrv.bad{background:rgba(239,68,68,.15);color:#ef4444}
 .card.dim{opacity:.55}
+.regime{padding:10px 12px;border-radius:10px;margin:6px 0;font-size:13px;background:rgba(148,163,184,.12)}
+.regime.up{background:rgba(239,68,68,.10)}.regime.down{background:rgba(59,130,246,.12)}.regime b{font-size:14px}
+.regline{font-size:12px}.regline.bad{color:#f59e0b;font-weight:600}
 .xtags .tag.ver{background:rgba(34,197,94,.22);color:#22c55e;font-weight:700}
 .xtags{margin-top:6px;display:flex;flex-wrap:wrap;gap:4px}.xtags .tag{font-size:11px}
 .zone{margin-top:6px;font-size:12px;padding:6px 8px;border-radius:6px}.zone.wait{background:rgba(148,163,184,.12);color:#94a3b8}.zone.go{background:rgba(34,197,94,.12);color:#22c55e}
@@ -288,11 +291,19 @@ const STRATS = [
   { key: "shot", name: "슈팅 후 눌림", desc: "하락 추세 끝에서 평소의 5배 넘는 거래량·거래대금(20억↑)을 동반한 장대양봉(+10%↑)이 나온 뒤 2~15일 조정 중이고, 장대양봉 절반 가격 위를 지키며 거래량이 줄어든 종목. 무효화선은 장대양봉 중간값입니다.",
     bars: [["슈팅 강도", "점수_슈팅", 25], ["거래량 폭발", "점수_거래량폭발", 15], ["조정폭", "점수_조정폭", 20], ["거래량 감소", "점수_거래량감소", 20], ["수급", "점수_수급", 20]] },
   { key: "shotwatch", name: "바닥 슈팅 감지", watch: true, desc: "바닥권(52주 최고가보다 30% 이상 하락, 120일선 아래, 120일 저점 15% 이내)에서 최근 15일 안에 평소의 5배 넘는 거래량·거래대금으로 +10% 이상 장대양봉이 나온 종목. 관찰 목록이며 매수 신호가 아닙니다. 조정 조건을 채우면 '슈팅 후 눌림'으로 넘어갑니다.", bars: [] },
+  { key: "bottom", name: "바닥 패턴 완성", desc: "쌍바닥·역헤드앤숄더의 넥라인을 거래량 실어 돌파했거나, 바닥 슈팅 뒤 장대양봉 중심값을 지키며 좁은 박스로 바닥을 다진 종목. 검증 전까지는 관찰 목록입니다.", bars: [] },
   { key: "sectors", name: "업종 추세", desc: "업종 지수의 추세 상태. 하락→전환 시도와 상승 추세 눌림 업종을 먼저 보여줍니다.", sector: true },
   { key: "backtest", name: "검증", desc: "과거 1년 동안 각 전략 신호를 다음 날 시가에 샀다고 가정한 성과입니다. 수수료·세금·슬리피지는 빠져 있습니다.", backtest: true },
 ];
+const BUY = () => DATA["매수패턴"] || ["pullback", "dryup"];
+const TABS = [
+  { key: "buy", name: "매수 후보", desc: "검증을 통과한 패턴(눌림목·고갈 후 첫 증가) 중 손익비 1.5:1 이상인 종목. 한 종목이 여러 패턴에 걸리면 한 카드로 합쳤습니다. 매매 판단은 직접 하세요." },
+  { key: "watch", name: "관찰", desc: "검증을 통과하지 못한 패턴, 손익비 미달 종목, 바닥 슈팅·바닥 패턴. 바닥을 다지고 조건을 채우면 매수 후보로 넘어갑니다. 지금 사는 자리로 보지 마세요." },
+  { key: "sectors", name: "업종 흐름" },
+  { key: "backtest", name: "검증" },
+];
 const isStrat = (x) => !x.sector && !x.combo && !x.backtest && !x.ai && !x.morning && !x.holding && !x.watch;
-let CUR = { date: null, strat: "ai", view: "today" };
+let CUR = { date: null, strat: "buy", view: "today" };
 
 function specific(g, key, c) {
   if (key === "quiet") {
@@ -472,6 +483,78 @@ function stat(box, label, v) {
   box.append(s);
 }
 
+// 전략별 후보를 종목 단위로 합쳐 매수 후보 / 관찰로 나눈다
+function merged(day) {
+  const by = new Map();
+  for (const st of STRATS.filter((x) => isStrat(x) || x.watch || x.key === "bottom")) {
+    for (const c of (dayStrat(day, st.key).candidates || [])) {
+      const t = c["종목코드"];
+      if (!by.has(t)) by.set(t, []);
+      by.get(t).push({ key: st.key, c });
+    }
+  }
+  const buy = [], watch = [];
+  const pri = (e) => (rrOk(e.c) ? 0 : 1);
+  for (const [, ents] of by) {
+    const b = ents.filter((e) => BUY().includes(e.key) && rrOk(e.c));
+    const pool = b.length ? b : ents;
+    pool.sort((x, y) => pri(x) - pri(y) || ((y.c["총점"] ?? 0) - (x.c["총점"] ?? 0)));
+    const item = { primary: pool[0], ents };
+    (b.length ? buy : watch).push(item);
+  }
+  const verN = (it) => { const v = verifiedConds(it.primary.key); return String(it.primary.c["고수조건"] || "").split(",").filter((x) => v.includes(x)).length; };
+  buy.sort((a, b) => verN(b) - verN(a) || (b.primary.c["손익비_진입참고"] ?? 0) - (a.primary.c["손익비_진입참고"] ?? 0));
+  const wr = (it) => (it.ents.some((e) => e.key === "bottom") ? 0 : it.ents.some((e) => e.key === "shotwatch" || e.key === "shot") ? 1 : 2);
+  watch.sort((a, b) => wr(a) - wr(b) || (rrOk(b.primary.c) - rrOk(a.primary.c)) || ((b.primary.c["총점"] ?? 0) - (a.primary.c["총점"] ?? 0)));
+  return { buy, watch };
+}
+
+function regimeOf(day, mkt) { return day?.meta?.["국면"]?.[mkt] || null; }
+
+function regimeBanner(day) {
+  const rg = day?.meta?.["국면"];
+  const box = el("div");
+  if (!rg || !Object.keys(rg).length) { box.append(el("div", "warn", "이 날짜에는 시장 국면 정보가 없습니다 (국면 판별 추가 이전).")); return box; }
+  for (const [mkt, r] of Object.entries(rg)) {
+    const icon = r["국면"] === "상승장" ? "📈" : r["국면"] === "하락장" ? "📉" : "↔️";
+    const d = el("div", `regime ${r["국면"] === "상승장" ? "up" : r["국면"] === "하락장" ? "down" : "flat"}`);
+    d.append(el("b", null, `${icon} ${mkt} ${r["국면"]}`));
+    d.append(el("span", null, ` 종가 ${Number(r["종가"]).toLocaleString()} · 20일선 ${Number(r["MA20"]).toLocaleString()} · 60일선 ${Number(r["MA60"]).toLocaleString()} · ADX ${r["ADX"] ?? "-"}`));
+    d.append(el("div", "rr", `대응: ${r["대응"]}`));
+    box.append(d);
+  }
+  return box;
+}
+
+function mergedCard(it, day) {
+  const st = STRATS.find((x) => x.key === it.primary.key);
+  const cd = card(it.primary.c, st);
+  const isBuy = BUY().includes(it.primary.key) && rrOk(it.primary.c);
+  const tier = cd.querySelector(".tier");
+  if (tier) {
+    const bottom = it.ents.some((e) => e.key === "bottom");
+    tier.className = `tier ${isBuy ? "t1" : bottom ? "t2" : "t3"}`;
+    tier.textContent = isBuy ? "매수 후보" : bottom ? "바닥 패턴 완성 · 관찰" : rrOk(it.primary.c) ? "관찰" : "관찰 · 손익비 미달";
+  }
+  const pats = el("div", "xtags");
+  for (const e of it.ents) {
+    const sx = STRATS.find((x) => x.key === e.key);
+    const ok = BUY().includes(e.key);
+    const label = `${e.key === "bottom" && e.c["패턴"] ? e.c["패턴"] : sx?.name || e.key}${ok ? " ✓검증" : " (관찰)"}`;
+    pats.append(el("span", ok ? "tag ver" : "tag watch", label));
+  }
+  const pl = el("div", "rr"); pl.append(el("b", null, "패턴 ")); pl.append(pats);
+  cd.insertBefore(pl, cd.children[1]);
+  const rg = regimeOf(day, it.primary.c["시장"]);
+  if (rg) {
+    const rl = el("div", `rr regline ${rg["국면"] === "하락장" ? "bad" : ""}`, `대응(${rg["국면"]}): ${rg["대응"]}`);
+    cd.insertBefore(rl, cd.children[2]);
+  }
+  if (it.ents.some((e) => e.key === "shotwatch" || e.key === "shot" || e.key === "bottom") && !BUY().includes(it.primary.key))
+    cd.insertBefore(el("div", "rr", "바닥 다짐 지켜보기 — 쌍바닥·역헤드앤숄더 넥라인 돌파나 슈팅 후 좁은 박스 다짐이 확인되면 '바닥 패턴 완성'으로 표시됩니다. 이 패턴은 아직 검증 중입니다."), cd.children[2]);
+  return cd;
+}
+
 function dayStrat(day, key) {
   if (key === "combo") {
     const ok = DATA.backtest?.["통과"] || [];
@@ -560,6 +643,18 @@ function memberList(members) {
 
 function renderTabs(day) {
   const t = $("tabs"); t.replaceChildren();
+  const mg = merged(day);
+  for (const tb of TABS) {
+    const b = el("button", "tab", tb.name);
+    b.type = "button"; b.setAttribute("role", "tab");
+    b.setAttribute("aria-selected", String(tb.key === CUR.strat));
+    const n = tb.key === "buy" ? mg.buy.length : tb.key === "watch" ? mg.watch.length
+      : tb.key === "sectors" ? (day.sectors || []).filter((r) => SEC_ORDER[r["상태"]] <= 1).length : null;
+    if (n != null) b.append(el("span", "n", String(n)));
+    b.addEventListener("click", () => { CUR.strat = tb.key; sync(); render(); });
+    t.append(b);
+  }
+  return;
   for (const st of STRATS.filter((x) => !x.holding && !x.morning)) {
     const ds = dayStrat(day, st.key);
     const b = el("button", "tab", st.name);
@@ -599,6 +694,7 @@ function render() {
   for (const id of ["date", "nexthint", "tabs", "exclh", "excl"]) $(id)?.classList.toggle("hidden", today);
   if (today) {
     $("warn").replaceChildren();
+    if (DATA.morning?.["국면"]) $("warn").append(regimeBanner({ meta: { "국면": DATA.morning["국면"] } }));
     $("desc").textContent = "날짜 선택과 상관없이 최신 기준입니다. 규칙 기반 참고치이며 투자 권유가 아닙니다.";
     const s = $("stats"); s.replaceChildren();
     const hs = DATA.morning?.["보유"] || [], near = DATA.morning?.["진입참고_근처"] || [];
@@ -615,8 +711,30 @@ function render() {
     $("foot").replaceChildren(el("div", null, "규칙 기반 참고치이며 투자 권유가 아닙니다."));
     return;
   }
-  if (STRATS.find((x) => x.key === CUR.strat)?.holding || STRATS.find((x) => x.key === CUR.strat)?.morning) CUR.strat = day.ai_brief ? "ai" : "combo";
+  if (!TABS.some((x) => x.key === CUR.strat)) CUR.strat = BUY().includes(CUR.strat) ? "buy" : (STRATS.find((x) => x.key === CUR.strat && (isStrat(x) || x.watch)) ? "watch" : "buy");
   const m = day.meta;
+  if (CUR.strat === "buy" || CUR.strat === "watch") {
+    const w0 = $("warn"); w0.replaceChildren(regimeBanner(day));
+    if (m["시장_캘린더_경고"]?.length) w0.append(el("div", "warn", `⚠️ ${m["시장_캘린더_경고"].join(" · ")} — 이벤트성 거래량일 가능성이 있습니다.`));
+    renderTabs(day);
+    const tb = TABS.find((x) => x.key === CUR.strat);
+    $("desc").textContent = tb.desc;
+    const mg = merged(day), list = CUR.strat === "buy" ? mg.buy : mg.watch;
+    const s0 = $("stats"); s0.replaceChildren();
+    stat(s0, "매수 후보", String(mg.buy.length));
+    stat(s0, "관찰", String(mg.watch.length));
+    stat(s0, "바닥 패턴 완성", String(mg.watch.concat(mg.buy).filter((it) => it.ents.some((e) => e.key === "bottom")).length));
+    const l = $("list"); l.replaceChildren();
+    if (CUR.strat === "buy" && day.ai_brief) {
+      const d = el("details", "card"); d.append(el("summary", null, "AI 브리핑 보기"));
+      d.append(mdToNodes(String(day.ai_brief).split("===TELEGRAM===")[0])); l.append(d);
+    }
+    if (!list.length) l.append(el("div", "card empty", CUR.strat === "buy" ? "이날은 검증 통과 패턴에서 손익비를 넘는 종목이 없었습니다." : "관찰 종목이 없습니다."));
+    for (const it of list) l.append(mergedCard(it, day));
+    $("excl").replaceChildren(el("span", "chip", "전략별 제외 사유는 검증 탭 참고"));
+    footer(m);
+    return;
+  }
   const st = STRATS.find((x) => x.key === CUR.strat);
   const ds = dayStrat(day, st.key);
 
@@ -774,9 +892,10 @@ function renderHoldings(statsBox, append = false) {
       const ex0 = h["전문가"] || {};
       const short = r => r ? r.replace(/\s*\(.*\)/, "").replace("오닐 7~8% 손절·20~25% 익절", "오닐 규칙") : "";
       lvl("손절 참고", h["무효화"], [pct(h["손절까지"]), short(ex0["합의_손절_규칙"])].filter(Boolean).join(" · "));
-      lvl("익절 참고", h["1차저항"], [h["저항까지"] == null ? null : pct(h["저항까지"]), short(ex0["합의_목표_규칙"])].filter(Boolean).join(" · "));
+      lvl(h["익절방식"]?.startsWith("추적") ? "1차 저항(참고)" : "익절 참고", h["1차저항"], [h["저항까지"] == null ? null : pct(h["저항까지"]), short(ex0["합의_목표_규칙"])].filter(Boolean).join(" · "));
       if (ex0["근접저항"]) k.append(lb), lb.after(el("small", "nearres", `바로 위 근접 저항 ${num(ex0["근접저항"])}원 (${pct(ex0["근접저항"] / h["종가"] - 1)}) — 3% 이내라 익절 참고에서는 건너뜀`));
       if (!lb.isConnected) k.append(lb);
+      if (h["국면"]) k.append(el("div", `rr regline ${h["국면"] === "하락장" ? "bad" : ""}`, `${h["시장"] || ""} ${h["국면"]} → ${h["익절방식"] || ""}${h["익절방식"]?.startsWith("추적") ? " · 손절 참고가 추적 손절선(최고가−3×ATR)으로 올라갑니다" : ""}`));
       const g = el("dl", "grid");
       kv(g, "MA 배열", h["MA배열"] || "-");
       kv(g, "MA20 / MA60", `${num(h["MA20"])} / ${num(h["MA60"])}`);
@@ -826,7 +945,7 @@ function renderMorning(statsBox, append = false) {
   l.append(head);
 
   const nh = el("div", "row"); nh.style.alignItems = "center";
-  nh.append(el("h3", null, "진입 참고가 근처 (미보유)"));
+  nh.append(el("h3", null, "오늘 진입 검토 (전날 매수 후보 중 현재가가 진입 참고가 근처)"));
   const nb = el("button", "btn", POLLING ? "갱신 중…" : "현재가 갱신"); nb.type = "button"; nb.disabled = POLLING;
   nh.append(nb); l.append(nh);
   const nmsg = el("div", "msg"); l.append(nmsg);
@@ -859,6 +978,8 @@ function renderMorning(statsBox, append = false) {
     lvl("손절 참고", n["무효화"], `진입가 대비 ${pct(n["무효화"] / n["진입참고"] - 1)}`);
     lvl("1차 저항", n["1차저항"], n["1차저항"] ? `진입가 대비 ${pct(n["1차저항"] / n["진입참고"] - 1)}` : null);
     k.append(lb);
+    if (n["국면"]) k.append(el("div", `rr regline ${n["국면"] === "하락장" ? "bad" : ""}`, `${n["국면"]} → ${n["대응"] || ""}`));
+    if (n["고수조건"]) { const v = verifiedConds(n["전략"]); const tg = el("div", "xtags"); String(n["고수조건"]).split(",").filter(Boolean).forEach((x) => tg.append(el("span", v.includes(x) ? "tag ver" : "tag ok", v.includes(x) ? `${x} ✓검증` : x))); k.append(tg); }
     k.append(el("div", "rr", `${n["손익비_판정"] ? "손익비 " + n["손익비_판정"] + " · " : ""}${n["손절근거"] ? "손절 근거: " + n["손절근거"] + " · " : ""}진입 참고가 기준 손익비 ${n["손익비_진입참고"] == null ? "-" : Number(n["손익비_진입참고"]).toFixed(1) + " : 1"}${n["공시_리스크"] && !String(n["공시_리스크"]).includes("확인 불가") ? " · 공시: " + n["공시_리스크"] : ""}`));
     l.append(k);
   }
@@ -1379,8 +1500,7 @@ function start(d) {
   const q = new URLSearchParams(location.search);
   const want = q.get("d");
   CUR.date = d.days.some((x) => x.date === want) ? want : d.days[0]?.date;
-  CUR.strat = d.days.find((x) => x.date === CUR.date)?.ai_brief ? "ai" : "combo";
-  if (STRATS.some((x) => x.key === q.get("s") && !x.holding && !x.morning)) CUR.strat = q.get("s");
+  CUR.strat = TABS.some((x) => x.key === q.get("s")) ? q.get("s") : "buy";
   CUR.view = q.get("v") === "screen" || (q.get("s") && !q.get("v")) ? "screen" : (d.morning ? "today" : "screen");
   if (!CUR.date) { $("list").append(el("div", "card empty", "아직 결과가 없습니다.")); return; }
   sel.value = CUR.date;

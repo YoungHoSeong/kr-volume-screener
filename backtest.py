@@ -139,6 +139,7 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
     streak = comb.apply(S.streak_from_end, axis=1)
     sum10 = comb.sum(axis=1)
     ratio = (sum10.reindex(uni.index) / uni["시가총액"].astype(float)).fillna(0)
+    pre["bottom"] = uni[(v >= 1_000_000_000) & (c > -2)].index
     pre["quiet"] = uni[(v >= cfg.q_min_value) & (streak.reindex(uni.index).fillna(0) >= cfg.q_min_streak)
                        & (ratio >= cfg.q_min_flow_ratio)].index
 
@@ -184,6 +185,22 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
             "shot": (lambda r: S.shot_reject(r, cfg), S.score_shot),
         }
         lv_cache = None
+        if t in pre["bottom"]:                                   # 바닥 패턴 (쌍바닥·역헤드앤숄더·슈팅 후 바닥 다짐)
+            try:
+                import patterns as PT
+                bp = PT.bottom_patterns(hh, cfg)
+            except Exception:  # noqa: BLE001
+                bp = {}
+            if bp:
+                cands = sorted(((PT.levels(p, row["종가"]), p) for p in bp.values()),
+                               key=lambda x: (not x[0]["손익비_통과"], -(x[0]["손익비_진입참고"] or -9)))
+                blv, bpp = cands[0]
+                out.append({"날짜": d, "전략": "bottom", "종목코드": t, "종목명": row["종목명"], "시장": row["시장"],
+                            "총점": 50, "신호종가": row["종가"], "손절가": float(blv["무효화"]),
+                            "패턴": " · ".join(x["패턴"] for x in bp.values()),
+                            "계획_진입": float(blv["진입참고"]), "계획_손절": float(blv["무효화"]),
+                            "계획_목표": float(blv["1차저항"]), "계획_손익비": blv["손익비_진입참고"],
+                            "계획_통과": bool(blv["손익비_통과"]), **flags})
         for key, (rej, sc) in checks.items():
             if t not in pre[key]:
                 continue
@@ -395,41 +412,7 @@ def monthly(eq: pd.Series, capital: float) -> dict:
     return {m: round(float(me[m] / prev[m] - 1), 4) for m in me.index}
 
 
-def market_regime(ib: pd.DataFrame) -> dict:
-    """지수 국면 (전문가들이 흔히 쓰는 추세·추세강도 조합)
-    - 상승장: 종가 > 60일선 이고 20일선 > 60일선, ADX(14) ≥ 20 (추세 있음)
-    - 하락장: 종가 < 60일선 이고 20일선 < 60일선
-    - 횡보장: 그 밖 (방향이 엇갈리거나 ADX < 20 으로 추세가 약함)"""
-    c, hi, lo = (ib[k].astype(float) for k in ("종가", "고가", "저가"))
-    ma20, ma60 = c.rolling(20).mean(), c.rolling(60).mean()
-    up, dn = hi.diff(), -lo.diff()
-    pdm = ((up > dn) & (up > 0)) * up
-    ndm = ((dn > up) & (dn > 0)) * dn
-    tr = pd.concat([hi - lo, (hi - c.shift()).abs(), (lo - c.shift()).abs()], axis=1).max(axis=1)
-    atr = tr.ewm(alpha=1 / 14, adjust=False).mean()
-    pdi = 100 * pdm.ewm(alpha=1 / 14, adjust=False).mean() / atr
-    ndi = 100 * ndm.ewm(alpha=1 / 14, adjust=False).mean() / atr
-    adx = (100 * (pdi - ndi).abs() / (pdi + ndi)).ewm(alpha=1 / 14, adjust=False).mean()
-    out = {}
-    for d in c.index:
-        if pd.isna(ma60[d]):
-            continue
-        if c[d] > ma60[d] and ma20[d] > ma60[d] and adx[d] >= 20:
-            lab = "상승장"
-        elif c[d] < ma60[d] and ma20[d] < ma60[d]:
-            lab = "하락장"
-        else:
-            lab = "횡보장"
-        out[d.strftime("%Y%m%d")] = lab
-    return out
-
-
-# 국면별 대응 (실무 관행: 추세장은 이익을 길게, 횡보장은 박스 상단에서 실현, 하락장은 현금)
-REGIME_PLAYBOOK = {
-    "상승장": {"mode": "trail", "hold": 40, "slot": 0.10},     # 샹들리에 추적 손절, 고정 목표 없음
-    "횡보장": {"mode": "target", "hold": 20, "slot": 0.07},    # 1차 저항에서 실현, 비중 축소
-    "하락장": None,                                              # 신규 매수 중단
-}
+from regime import REGIME_PLAYBOOK, market_regime  # noqa: E402
 
 
 def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, exclude: tuple = (),
@@ -841,7 +824,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         "기준선": {f"{n}일": round(float(v.mean()), 4) if len(v) else None for n, v in base_ret.items()},
         "전략": {},
     }
-    for key in ("surge", "quiet", "dryup", "reversal", "pullback", "shot"):
+    for key in ("surge", "quiet", "dryup", "reversal", "pullback", "shot", "bottom"):
         sub = res[res["전략"] == key] if not res.empty else res
         st = stats(sub)
         if len(sub):
@@ -872,13 +855,15 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         allsig = pd.DataFrame(sigs)
         TWO = ("pullback", "dryup")
         EX = {"pullback": {"mode": "trail", "hold": 40}, "dryup": {"mode": "target", "hold": 5}}
-        scen = [("1 지금 규칙", {}), ("2 슈팅 제외", {"exclude": ("shot",)}),
+        scen = [("1 지금 규칙", {"exclude": ("bottom",)}), ("2 슈팅 제외", {"exclude": ("shot", "bottom")}),
                 ("3 눌림목+고갈후증가", {"only": TWO}),
                 ("4 3번+시장필터", {"only": TWO, "mkt_ma": 60}),
                 ("5 4번+전략별 청산", {"only": TWO, "mkt_ma": 60, "exits": EX}),
                 ("6 5번(시장필터 20일선)", {"only": TWO, "mkt_ma": 20, "exits": EX}),
                 ("7 국면별 대응(눌림목+고갈후증가)", {"only": TWO, "regime": True}),
-                ("8 국면별 대응(슈팅 제외 전체)", {"exclude": ("shot",), "regime": True})]
+                ("8 국면별 대응(슈팅 제외 전체)", {"exclude": ("shot", "bottom"), "regime": True}),
+                ("9 8번 + 바닥 패턴", {"exclude": ("shot",), "regime": True}),
+                ("10 바닥 패턴만(국면별 대응)", {"only": ("bottom",), "regime": True})]
         # 코스피 종가 고점을 기준으로 '하락 전 6개월(상승장)'과 '고점 이후(하락장)'로 나눈다
         kc = idx["KOSPI"]["종가"].astype(float)
         kc = kc[(kc.index >= pd.Timestamp(test_days[0])) & (kc.index <= pd.Timestamp(test_days[-1]))]
@@ -903,7 +888,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
             log(f"  {wname} 지수: KOSPI {k.get('KOSPI_같은기간')} KOSDAQ {k.get('KOSDAQ_같은기간')}")
         summary["포트폴리오_6개월"] = {}
         trades_all = []
-        for label, excl in (("전체 전략", ()), ("바닥 슈팅 제외", ("shot",))):
+        for label, excl in (("전체 전략", ("bottom",)), ("바닥 슈팅 제외", ("shot", "bottom"))):
             o, tr = portfolio_sim(allsig, hist, idx, sim_days, exclude=excl)
             summary["포트폴리오_6개월"][label] = o
             if len(tr):

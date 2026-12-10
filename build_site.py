@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pandas as pd
 
+import regime as RG
+
 RESULTS = Path("results")
 SITE = Path("site")
 KEEP_DAYS = 120          # 최근 N거래일만 페이지에 노출
@@ -42,7 +44,7 @@ def read_csv(p: Path) -> pd.DataFrame:
 
 STRATS = [("surge", "candidates.csv"), ("quiet", "candidates_quiet.csv"), ("dryup", "candidates_dryup.csv"),
           ("reversal", "candidates_reversal.csv"), ("pullback", "candidates_pullback.csv"),
-          ("shot", "candidates_shot.csv"), ("shotwatch", "candidates_shotwatch.csv")]
+          ("shot", "candidates_shot.csv"), ("shotwatch", "candidates_shotwatch.csv"), ("bottom", "candidates_bottom.csv")]
 
 
 def records(df: pd.DataFrame) -> list[dict]:
@@ -141,7 +143,8 @@ def main():
     mp = RESULTS / "morning" / "latest.json"
     morning = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
     (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "morning": morning, "tracking": tracking,
-                                                "gh_token": gh_token, "tickers": tickers},
+                                                "gh_token": gh_token, "tickers": tickers,
+                                                "매수패턴": list(RG.BUY_PATTERNS), "국면대응": RG.PLAYBOOK_TEXT},
                                                ensure_ascii=False), encoding="utf-8")
     print(f"site/data.json: {len(days)}일 · 종목 목록 {len(tickers)}개")
 

@@ -998,6 +998,14 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                 wv = None
             if wv:
                 row["_watch"] = wv
+            if s["거래대금"] >= 1_000_000_000:                  # 바닥 패턴(쌍바닥·역헤드앤숄더·슈팅 후 바닥 다짐)
+                try:
+                    import patterns as PT
+                    bp = PT.bottom_patterns(h, cfg)
+                except Exception:  # noqa: BLE001
+                    bp = {}
+                if bp:
+                    row["_bottom"] = bp
         key = member_of.get(t)
         row["업종"] = key.split("|")[0] if key else None
         row["_업종키"] = key
@@ -1136,6 +1144,31 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         watch.append(w)
     watch.sort(key=lambda x: (order.get(x["감지상태"], 9), -(x.get("슈팅거래대금배수") or 0)))
     print(f"  바닥 슈팅 감지 {len(watch)}종목", file=sys.stderr)
+    import patterns as PT
+    res_g = []
+    for t, r0 in rows.items():
+        bp = r0.get("_bottom")
+        if not bp:
+            continue
+        r = {k: v for k, v in r0.items() if not k.startswith("_")}
+        cands = [(PT.levels(p, float(r["종가"])), p) for p in bp.values()]
+        cands.sort(key=lambda x: (not x[0]["손익비_통과"], -(x[0]["손익비_진입참고"] or -9)))
+        lv, p = cands[0]
+        r.update(lv)
+        r["패턴"] = " · ".join(x["패턴"] for x in bp.values())
+        r["패턴상세"] = " / ".join(f"{x['패턴']}: " + ", ".join(f"{k} {v}" for k, v in x.items() if k != "패턴") for x in bp.values())
+        r["넥라인"] = p.get("넥라인") or p.get("박스상단")
+        try:
+            import expert_rules as E
+            r["고수조건"] = ",".join(E.matched(E.expert_flags(sanitize(hists[t]))))
+        except Exception:  # noqa: BLE001
+            r["고수조건"] = ""
+        rr = lv["손익비_진입참고"] or 0
+        r["총점"] = int(min(100, 40 + 20 * min(rr, 2) + 100 * min(float(p.get("패턴높이") or 0.1), 0.2)))
+        r["제안등급"] = "바닥 패턴 완성" if lv["손익비_통과"] else "관찰 보류(손익비)"
+        res_g.append(r)
+    res_g.sort(key=lambda x: (not x["손익비_통과"], -x["총점"]))
+    print(f"  바닥 패턴 완성 {len(res_g)}종목", file=sys.stderr)
     try:
         sector_activity(rows, sectors)
     except Exception as e:  # noqa: BLE001
@@ -1159,10 +1192,21 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     pd.DataFrame([{k: v for k, v in w.items() if not k.startswith("_")} for w in watch]).to_csv(
         out_dir / "candidates_shotwatch.csv", index=False, encoding="utf-8-sig")
 
+    regimes = {}
+    try:
+        import regime as RG
+        st_i = (base - timedelta(days=200)).strftime("%Y%m%d")
+        for mkt, code in (("KOSPI", "1001"), ("KOSDAQ", "2001")):
+            rn = RG.regime_now(md.index_ohlcv(st_i, d, code))
+            if rn:
+                regimes[mkt] = rn
+        print(f"[국면] " + " · ".join(f"{k} {v['국면']}" for k, v in regimes.items()), file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print(f"  국면 판별 실패: {e!r}", file=sys.stderr)
     _write(out_dir, d, cfg, res_a, excluded, calendar_flags(base),
            {"quiet": (res_b, rej_b), "dryup": (res_c, rej_c), "reversal": (res_d, rej_d), "pullback": (res_e, rej_e),
-            "shot": (res_f, rej_f)},
-           sectors)
+            "shot": (res_f, rej_f), "bottom": (res_g, {})},
+           sectors, regimes)
     print(f"[완료] {out_dir}", file=sys.stderr)
 
 
@@ -1179,11 +1223,13 @@ STRATEGIES = {
                  "파일": "candidates_pullback.csv"},
     "shot": {"이름": "슈팅 후 첫 눌림", "설명": "하락 추세 끝에서 평소의 5배 넘는 거래량·거래대금(20억↑)을 동반한 장대양봉(+10%↑)이 나온 뒤 2~15일 조정 중이며 장대양봉 절반 위를 지키는 종목",
              "파일": "candidates_shot.csv"},
+    "bottom": {"이름": "바닥 패턴 완성", "설명": "쌍바닥·역헤드앤숄더의 넥라인을 거래량 실어 돌파했거나, 바닥 슈팅 뒤 10일 이상 중심값을 지키며 좁은 박스로 바닥을 다진 종목",
+               "파일": "candidates_bottom.csv"},
 }
 
 
 def _write(out_dir: Path, d: str, cfg: Config, passed, excluded, cal_flags, others: dict | None = None,
-           sectors: list | None = None) -> None:
+           sectors: list | None = None, regimes: dict | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     others = {k: ([], {}) for k in STRATEGIES if k != "surge"} | (others or {})
     pd.DataFrame(sectors or []).to_csv(out_dir / "sectors.csv", index=False, encoding="utf-8-sig")
@@ -1224,6 +1270,7 @@ def _write(out_dir: Path, d: str, cfg: Config, passed, excluded, cal_flags, othe
                for k, v in STRATEGIES.items()},
         "설정": asdict(cfg),
         "시장_캘린더_경고": cal_flags,
+        "국면": regimes or {},
         "업종_수": len(sectors or []),
         "건수": {"후보": len(passed), "제외(이력 단계)": len(excluded)},
     }

@@ -21,6 +21,7 @@ from pathlib import Path
 import pandas as pd
 
 import levels as L
+import regime as RG
 import screener as S
 
 KST = timezone(timedelta(hours=9))
@@ -77,7 +78,8 @@ def holding_status(r: dict) -> tuple[str, str]:
     return "hold", "규칙상 보유 유지 구간"
 
 
-def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Config) -> list[dict]:
+def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Config,
+                      regimes: dict | None = None, markets: dict | None = None) -> list[dict]:
     out = []
     start = (datetime.strptime(base, "%Y%m%d") - timedelta(days=900)).strftime("%Y%m%d")
     for h in hold:
@@ -102,6 +104,16 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
             lv["1차저항"] = ex["합의_목표"] or lv["1차저항"]
             lv["저항까지_현재가"] = round(lv["1차저항"] / close - 1, 4) if lv["1차저항"] else None
             row["전문가"] = ex
+            mk = (markets or {}).get(t)
+            rg = ((regimes or {}).get(mk) or {}).get("국면")
+            row["시장"], row["국면"] = mk, rg
+            row["대응"] = RG.PLAYBOOK_TEXT.get(rg) if rg else None
+            row["익절방식"] = "1차 저항 익절"
+            if rg == "상승장":                                   # 추세장: 샹들리에 추적 손절로 이익을 따라감
+                ch = next((r["손절"] for r in ex["규칙별"] if r["규칙"].startswith("샹들리에")), None)
+                if ch and ch < close:
+                    lv["무효화"] = max(lv["무효화"], ch)
+                row["익절방식"] = "추적 손절 (고정 목표 없음)"
             row.update({
                 "기준일": hist.index[-1].strftime("%Y%m%d"), "종가": round(close),
                 "전일대비": round(close / float(hist["종가"].iloc[-2]) - 1, 4),
@@ -114,6 +126,10 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
                 "20일고점대비": tm.get("20일고점대비"), "수익률_5일": m["수익률_5일"], "수익률_20일": m["수익률_20일"],
             })
             row["상태"], row["상태설명"] = holding_status(row)
+            if row["익절방식"].startswith("추적") and row["상태"] == "target":
+                row["상태"], row["상태설명"] = "hold", "상승장 — 1차 저항 근접이지만 추적 손절로 계속 보유하는 구간"
+            if rg == "하락장" and row["상태"] == "hold":
+                row["상태설명"] += " · 하락장: 반등 시 비중 축소 검토"
         except Exception as e:  # noqa: BLE001
             row["상태"], row["상태설명"] = "error", f"데이터 확인 불가 ({e})"
         out.append(row)
@@ -122,10 +138,12 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
 
 
 def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict, md=None, base=None, cfg=None,
-               today: str | None = None) -> list[dict]:
+               today: str | None = None, regimes: dict | None = None) -> list[dict]:
     rows = []
     dropped = 0
     for key, name, f in STRAT_FILES:
+        if key not in RG.BUY_PATTERNS:                       # 검증 통과 매수 패턴만 (나머지는 관찰)
+            continue
         p = day_dir / f
         if not p.exists() or p.stat().st_size <= 5:
             continue
@@ -173,6 +191,9 @@ def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict,
                     "1차저항": nz(lv.get("1차저항")), "손익비_진입참고": nz(lv.get("손익비_진입참고")),
                     "손익비_판정": lv.get("손익비_판정"), "손절근거": lv.get("손절근거"),
                     "총점": int(r["총점"]), "공시_리스크": nz(r.get("공시_리스크")),
+                    "고수조건": nz(r.get("고수조건")), "목표근거": lv.get("목표근거"),
+                    "국면": ((regimes or {}).get(r["시장"]) or {}).get("국면"),
+                    "대응": RG.PLAYBOOK_TEXT.get(((regimes or {}).get(r["시장"]) or {}).get("국면"), None),
                 })
     rows.sort(key=lambda x: (not x["검증통과"], -(x["손익비_진입참고"] or 0)))
     log(f"  진입 참고 근처: 손익비 {L.MIN_RR}:1 이상 {len(rows)}건 표시, 미달·저항 직하 {dropped}건 제외")
@@ -186,7 +207,7 @@ def ai_comment(payload: dict) -> str | None:
         return None
     system = ("너는 국내 주식 브리핑 보조다. 입력 JSON 의 수치만 써서 장 시작 전 체크포인트를 한국어 평문 5줄 이내로 쓴다. "
               "매수·매도를 권하지 말고 '확인할 것' 위주로. 보유 종목 중 손절·익절 참고 상태가 있으면 먼저 언급. "
-              "검증 미통과 전략 종목은 그렇다고 밝힌다. 마지막 줄: 규칙 기반 참고이며 투자 권유가 아닙니다.")
+              "검증 미통과 전략 종목은 그렇다고 밝힌다. 시장 국면(상승/횡보/하락)과 그 국면의 대응 규칙을 첫 줄에 쓰고, 하락장이면 신규 매수 중단 권장을 분명히 밝힌다. 마지막 줄: 규칙 기반 참고이며 투자 권유가 아닙니다.")
     user = json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":"))
     try:
         if A.GW_URL and os.getenv("LLM_API_KEY"):
@@ -264,6 +285,13 @@ def main():
     except Exception as e:  # noqa: BLE001
         log(f"  판정 로드 실패: {e!r}")
 
+    meta0 = json.loads((day_dir / "meta.json").read_text(encoding="utf-8"))
+    regimes = meta0.get("국면") or {}
+    markets = {}
+    tk = day_dir / "tickers.csv"
+    if tk.exists():
+        tdf = pd.read_csv(tk, dtype={"종목코드": str})
+        markets = dict(zip(tdf["종목코드"], tdf["시장"]))
     holdings = []
     try:
         md = S.MarketData(cfg.request_sleep)
@@ -272,7 +300,7 @@ def main():
         log(f"  시세 연결 실패: {e!r}")
     if hold and md is not None:
         # 보유 종목은 오늘까지 조회: 장중이면 네이버 일봉의 오늘 봉(현재가)이 포함된다
-        holdings = evaluate_holdings(hold, md, now.strftime("%Y%m%d"), cfg)
+        holdings = evaluate_holdings(hold, md, now.strftime("%Y%m%d"), cfg, regimes, markets)
         for h in holdings:
             if h.get("기준일") == now.strftime("%Y%m%d"):
                 h["가격기준"] = f"{now:%m/%d %H:%M} 장중" if now.hour * 60 + now.minute < 15 * 60 + 30 else f"{now:%m/%d} 종가"
@@ -283,7 +311,7 @@ def main():
         for h in holdings:
             h["AI판단"] = judged.get(h["종목코드"])
         log(f"  보유 종목 AI 판단 {len(judged)}건")
-    near = near_entry(day_dir, {h["종목코드"] for h in hold}, passed, verdicts, md=md, base=day_dir.name, cfg=cfg, today=now.strftime("%Y%m%d"))
+    near = near_entry(day_dir, {h["종목코드"] for h in hold}, passed, verdicts, md=md, base=day_dir.name, cfg=cfg, today=now.strftime("%Y%m%d"), regimes=regimes)
     for n in near:
         if n.get("가격일") == now.strftime("%Y%m%d"):
             n["가격기준"] = f"{now:%m/%d %H:%M} 장중" if now.hour * 60 + now.minute < 15 * 60 + 30 else f"{now:%m/%d} 종가"
@@ -303,11 +331,12 @@ def main():
         "시장_캘린더_경고": meta.get("시장_캘린더_경고", []),
         "전일_브리핑_요약": brief_head,
         "보유": holdings, "진입참고_근처": near,
+        "국면": regimes, "매수패턴": list(RG.BUY_PATTERNS),
         "검증통과_전략": passed,
-        "규칙": {"손절 참고": "최근 20일 저점(무효화)", "익절 참고": "현재가 위 최근접 저항(1차저항)",
-                 "진입 참고 근처": f"전일 종가가 진입 참고가 ±{int(NEAR_BAND * 100)}% 이내, 무효화선 위"},
+        "규칙": {"손절 참고": "전문가 규칙 합의선 (상승장은 샹들리에 추적 손절)", "익절 참고": "진입가 +3% 넘는 첫 저항 (상승장은 추적)",
+                 "진입 참고 근처": f"검증 통과 패턴(눌림목·고갈 후 첫 증가), 현재가가 진입 참고가 ±{int(NEAR_BAND * 100)}% 이내, 손익비 1.5:1 이상"},
     }
-    out["AI"] = ai_comment({k: out[k] for k in ("기준일", "시장_캘린더_경고", "전일_브리핑_요약", "검증통과_전략")}
+    out["AI"] = ai_comment({k: out[k] for k in ("기준일", "시장_캘린더_경고", "전일_브리핑_요약", "검증통과_전략", "국면")}
                            | {"보유": [{k: h.get(k) for k in ("종목명", "수익률", "상태설명", "손절까지", "저항까지")}
                                        for h in holdings],
                               "진입참고_근처": [{k: n[k] for k in ("종목명", "전략명", "검증통과", "진입참고대비",
