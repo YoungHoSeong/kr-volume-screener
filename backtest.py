@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 import expert_rules as E
+import levels as L
 import screener as S
 
 HOLDS = (5, 10, 20)
@@ -182,6 +183,7 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
             "pullback": (lambda r: S.pullback_reject(r, cfg), S.score_pullback),
             "shot": (lambda r: S.shot_reject(r, cfg), S.score_shot),
         }
+        lv_cache = None
         for key, (rej, sc) in checks.items():
             if t not in pre[key]:
                 continue
@@ -191,12 +193,26 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
                 total = sc(row)["총점"]
             except Exception:  # noqa: BLE001
                 continue
+            # 스크리너와 같은 규칙의 진입·손절·목표 (그날까지의 데이터만 사용)
+            try:
+                if key == "shot":
+                    plv = S.shot_levels(row)
+                else:
+                    if lv_cache is None:
+                        r0 = {**row, **S.price_levels(row)}
+                        lv_cache = {**r0, **L.candidate_levels(hh, r0, cfg)}
+                    plv = lv_cache
+                plan = {"계획_진입": float(plv["진입참고"]), "계획_손절": float(plv["무효화"]),
+                        "계획_목표": float(plv["1차저항"]) if plv.get("1차저항") else None,
+                        "계획_손익비": plv.get("손익비_진입참고"), "계획_통과": bool(plv.get("손익비_통과"))}
+            except Exception:  # noqa: BLE001
+                plan = {"계획_통과": False}
             out.append({"날짜": d, "전략": key, "종목코드": t, "종목명": row["종목명"], "시장": row["시장"],
                         "총점": total, "신호종가": row["종가"],
                         "손절가": float(row["슈팅중간값"] if key == "shot" else row["최근20일저점"]),
                         **({"대기진입가": lv["진입참고"], "대기손절가": lv["무효화"], "목표가": lv["1차저항"],
                             "중간값": row["슈팅중간값"], "MA20": row["MA20"]}
-                           if key == "shot" and (lv := S.shot_levels(row)) else {}), **flags})
+                           if key == "shot" and (lv := S.shot_levels(row)) else {}), **plan, **flags})
     return out
 
 
@@ -367,6 +383,140 @@ def shot_entry_variants(sig: pd.DataFrame, hist: dict, wait: int = 10, hold: int
     for name, d in df.groupby("방식"):
         res[name] = {"전체": block(d), "거래량10배 폭발 충족": block(d[d["폭발"]])}
     return res
+
+
+PORTFOLIO_DAYS = 125   # 최근 6개월(약 125거래일)
+COST_ROUNDTRIP = 0.003    # 수수료(양방향)·증권거래세·슬리피지 합산 가정 0.3%
+
+
+def monthly(eq: pd.Series, capital: float) -> dict:
+    me = eq.groupby(eq.index.str[:6]).last()
+    prev = me.shift(1).fillna(capital)
+    return {m: round(float(me[m] / prev[m] - 1), 4) for m in me.index}
+
+
+def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, exclude: tuple = (),
+                  capital: float = 1_000_000, slot: float = 0.10, max_pos: int = 10,
+                  wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
+    """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
+    - 진입: 신호 종가가 진입참고 +3% 위면 10거래일 지정가 대기, 아니면 다음날 시가 (시가가 손절 이하면 취소)
+    - 청산: 시가 손절 이하 → 시가, 장중 손절 터치 → 손절가, 목표 도달 → 목표가, 20거래일째 종가
+    - 자금: 시작 1,000만원, 신규 매수마다 평가금액의 10%, 최대 10종목, 같은 종목 중복 보유 없음
+    - 하루 후보가 남는 슬롯보다 많으면 총점 높은 순"""
+    cand = sig[(sig["날짜"].isin(days)) & (sig["계획_통과"].fillna(False).astype(bool))
+               & (~sig["전략"].isin(exclude)) & sig["계획_목표"].notna()].copy()
+    cand = cand.sort_values(["날짜", "총점"], ascending=[True, False])
+    by_day = {d: g for d, g in cand.groupby("날짜")}
+    cal = [d for d in days]
+    cash, pos, pend, trades, curve = capital, {}, {}, [], []
+
+    def px(t, d, col):
+        h = hist.get(t)
+        ts = pd.Timestamp(d)
+        if h is None or ts not in h.index:
+            return None
+        return float(h.at[ts, col])
+
+    def equity(d):
+        v = cash
+        for t, p in pos.items():
+            c = px(t, d, "종가")
+            v += p["수량"] * (c if c else p["매수가"])
+        return v
+
+    for i, d in enumerate(cal):
+        # 1) 대기 주문 체결 확인
+        for t in list(pend):
+            o = pend[t]
+            lo, op = px(t, d, "저가"), px(t, d, "시가")
+            if lo is None:
+                continue
+            if i > o["만료"]:
+                del pend[t]; continue
+            if o["방식"] == "시가" or lo <= o["진입"]:
+                fill = op if o["방식"] == "시가" else min(op, o["진입"])
+                del pend[t]
+                if fill <= o["손절"] or (o["목표"] and fill >= o["목표"]) or len(pos) >= max_pos:
+                    continue
+                amt = min(cash, equity(d) * slot)
+                q = int(amt // fill)
+                if q <= 0:
+                    continue
+                cash -= q * fill
+                pos[t] = {**o, "매수가": fill, "수량": q, "매수일": d, "보유일": 0}
+        # 2) 보유 종목 청산 확인 (체결 당일 포함)
+        for t in list(pos):
+            p = pos[t]
+            op, hi, lo, cl = (px(t, d, c) for c in ("시가", "고가", "저가", "종가"))
+            if op is None:
+                continue
+            out = None
+            if p["매수일"] != d and op <= p["손절"]:
+                out = (op, "손절(갭)")
+            elif lo <= p["손절"]:
+                out = (p["손절"], "손절")
+            elif hi >= p["목표"]:
+                out = (max(op, p["목표"]) if p["매수일"] != d else p["목표"], "목표")
+            else:
+                p["보유일"] += 1
+                if p["보유일"] >= hold:
+                    out = (cl, "기간만료")
+            if out:
+                cash += p["수량"] * out[0] * (1 - COST_ROUNDTRIP)
+                r = out[0] / p["매수가"] * (1 - COST_ROUNDTRIP) - 1
+                trades.append({"신호일": p["신호일"], "매수일": p["매수일"], "매도일": str(d), "종목코드": t, "종목명": p["종목명"],
+                               "전략": p["전략"], "매수가": round(p["매수가"]), "매도가": round(out[0]), "청산": out[1],
+                               "수익률": round(r, 4), "R": round((out[0] - p["매수가"]) / (p["매수가"] - p["손절"]), 2)})
+                del pos[t]
+        # 3) 오늘 신호 → 내일부터 주문
+        if d in by_day:
+            for _, s in by_day[d].iterrows():
+                t = s["종목코드"]
+                if t in pos or t in pend or len(pos) + len(pend) >= max_pos:
+                    continue
+                close = float(s["신호종가"])
+                wait_mode = close > s["계획_진입"] * 1.03
+                pend[t] = {"신호일": d, "종목명": s["종목명"], "전략": s["전략"], "진입": float(s["계획_진입"]),
+                           "손절": float(s["계획_손절"]), "목표": float(s["계획_목표"]),
+                           "방식": "지정가" if wait_mode else "시가", "만료": i + (wait if wait_mode else 1)}
+        curve.append((d, equity(d)))
+
+    last = cal[-1]
+    for t, p in pos.items():                                   # 기간 끝 보유분은 평가만
+        c = px(t, last, "종가") or p["매수가"]
+        trades.append({"신호일": p["신호일"], "매수일": p["매수일"], "매도일": None, "종목코드": t, "종목명": p["종목명"],
+                       "전략": p["전략"], "매수가": round(p["매수가"]), "매도가": round(c), "청산": "보유중(평가)",
+                       "수익률": round(c / p["매수가"] * (1 - COST_ROUNDTRIP) - 1, 4),
+                       "R": round((c - p["매수가"]) / (p["매수가"] - p["손절"]), 2)})
+    tr = pd.DataFrame(trades)
+    eq = pd.Series([v for _, v in curve], index=[d for d, _ in curve])
+    out = {"기간": [cal[0], last], "시작금액": capital, "최종평가": round(float(eq.iloc[-1])),
+           "누적수익률": round(float(eq.iloc[-1] / capital - 1), 4), "손익금액": round(float(eq.iloc[-1] - capital)),
+           "최대낙폭": round(float((eq / eq.cummax() - 1).min()), 4),
+           "가정": f"시작 {capital / 1e4:,.0f}만원, 종목당 평가금액의 {slot:.0%}, 최대 {max_pos}종목, 왕복 비용 {COST_ROUNDTRIP:.1%}"}
+    for mkt, ib in idx.items():
+        try:
+            a = float(ib.loc[pd.Timestamp(cal[0]):, "종가"].iloc[0]); b = float(ib.loc[:pd.Timestamp(last), "종가"].iloc[-1])
+            out[f"{mkt}_같은기간"] = round(b / a - 1, 4)
+        except Exception:  # noqa: BLE001
+            pass
+    if len(tr):
+        done = tr[tr["매도일"].notna()]
+        x = done["수익률"]
+        out.update({"매매수": int(len(tr)), "청산완료": int(len(done)), "보유중": int(tr["매도일"].isna().sum()),
+                    "승률": round(float((x > 0).mean()), 3) if len(x) else None,
+                    "평균수익률": round(float(x.mean()), 4) if len(x) else None,
+                    "평균이익": round(float(x[x > 0].mean()), 4) if (x > 0).any() else None,
+                    "평균손실": round(float(x[x < 0].mean()), 4) if (x < 0).any() else None,
+                    "ProfitFactor": round(float(x[x > 0].sum() / -x[x < 0].sum()), 2) if (x < 0).any() else None,
+                    "평균R": round(float(done["R"].mean()), 2) if len(done) else None,
+                    "목표": int((done["청산"] == "목표").sum()), "손절": int(done["청산"].str.startswith("손절").sum()),
+                    "기간만료": int((done["청산"] == "기간만료").sum()),
+                    "전략별": {k: {"매매": int(len(g)), "승률": round(float((g["수익률"] > 0).mean()), 3),
+                                 "평균수익률": round(float(g["수익률"].mean()), 4)} for k, g in done.groupby("전략")},
+                    "월별수익률": monthly(eq, capital)})
+    out["자산곡선"] = {d: round(float(v)) for d, v in eq.iloc[::5].items()}
+    return out, tr
 
 
 def regime_of(res: pd.DataFrame, idx: dict) -> pd.Series:
@@ -645,6 +795,24 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         log(f"[고수 조건] 채택 {len(adopted)}건: {adopted}")
     except Exception as e:  # noqa: BLE001
         log(f"  고수 조건 검증 실패: {e!r}")
+    try:
+        sim_days = test_days[-PORTFOLIO_DAYS:]
+        allsig = pd.DataFrame(sigs)
+        summary["포트폴리오_6개월"] = {}
+        trades_all = []
+        for label, excl in (("전체 전략", ()), ("바닥 슈팅 제외", ("shot",))):
+            o, tr = portfolio_sim(allsig, hist, idx, sim_days, exclude=excl)
+            summary["포트폴리오_6개월"][label] = o
+            if len(tr):
+                trades_all.append(tr.assign(시나리오=label))
+            log(f"[계좌 시뮬 {label}] 누적 {o['누적수익률']:+.1%} · 승률 {o.get('승률')} · 매매 {o.get('매매수')} · "
+                f"MDD {o['최대낙폭']:+.1%} · KOSPI {o.get('KOSPI_같은기간')} · KOSDAQ {o.get('KOSDAQ_같은기간')}")
+        if trades_all:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            pd.concat(trades_all).to_csv(out_dir / "portfolio_trades.csv", index=False, encoding="utf-8-sig")
+    except Exception as e:  # noqa: BLE001
+        import traceback; traceback.print_exc()
+        log(f"  계좌 시뮬 실패: {e!r}")
     try:
         sig_flags = sig.merge(res[["날짜", "전략", "종목코드"] + [c for c in res.columns if c.startswith("조건_")]],
                               on=["날짜", "전략", "종목코드"], how="left", suffixes=("", "_r")) if "조건_키움_선취매_폭발" not in sig else sig

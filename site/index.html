@@ -1154,6 +1154,47 @@ function renderTracking() {
   l.append(head);
 }
 
+function renderPortfolio(l, bt) {
+  const pf = bt["포트폴리오_6개월"]; if (!pf) return;
+  const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+  const W = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${Math.round(x).toLocaleString()}원`;
+  const k = el("div", "card");
+  k.append(el("span", "name", "100만원으로 6개월 따라 했다면"));
+  const any = Object.values(pf)[0] || {};
+  k.append(el("div", "rr", `${fmtD(any["기간"]?.[0])} ~ ${fmtD(any["기간"]?.[1])} · 매일 손익비 통과 종목을 우리 규칙(진입·손절·1차 저항·20일)대로 매매 · ${any["가정"] || ""} · 수수료·세금·슬리피지 반영`));
+  const tb = el("table", "bt"); const hr = el("tr");
+  ["시나리오", "최종 평가", "손익", "수익률", "승률", "매매", "목표/손절/만료", "최대 낙폭", "PF", "코스피·코스닥"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+  for (const [name, o] of Object.entries(pf)) {
+    const tr = el("tr");
+    [name, `${Math.round(o["최종평가"]).toLocaleString()}원`, W(o["손익금액"]), P(o["누적수익률"]),
+     o["승률"] == null ? "-" : Math.round(o["승률"] * 100) + "%", `${o["매매수"] ?? 0}`, `${o["목표"] ?? 0}/${o["손절"] ?? 0}/${o["기간만료"] ?? 0}`,
+     P(o["최대낙폭"]), o["ProfitFactor"] ?? "-", `${P(o["KOSPI_같은기간"])} / ${P(o["KOSDAQ_같은기간"])}`]
+      .forEach((x, i) => tr.append(el("td", i === 2 || i === 3 ? sign(o["누적수익률"]) : null, String(x))));
+    tb.append(tr);
+  }
+  const w = el("div", "btwrap"); w.append(tb); k.append(w);
+  for (const [name, o] of Object.entries(pf)) {
+    if (o["월별수익률"]) k.append(el("div", "rr", `${name} 월별: ` + Object.entries(o["월별수익률"]).map(([m, v]) => `${m.slice(4)}월 ${P(v)}`).join(" · ")));
+    if (o["전략별"]) k.append(el("div", "rr", `${name} 전략별: ` + Object.entries(o["전략별"]).map(([s2, v]) => `${STRATS.find((x) => x.key === s2)?.name || s2} ${v["매매"]}건 승률 ${Math.round(v["승률"] * 100)}% 평균 ${P(v["평균수익률"])}`).join(" · ")));
+  }
+  const trd = (bt["포트폴리오_거래"] || []).filter((t) => t["시나리오"] === Object.keys(pf)[0]);
+  if (trd.length) {
+    const d = el("details", "rules"); d.append(el("summary", null, `매매 내역 ${trd.length}건 (${Object.keys(pf)[0]})`));
+    const t2 = el("table", "rtab"); const h2 = el("tr");
+    ["종목·전략", "매수 → 매도", "결과", "수익률"].forEach((h) => h2.append(el("th", null, h))); t2.append(h2);
+    for (const t of trd) {
+      const tr = el("tr");
+      const c1 = el("td"); c1.append(el("b", null, t["종목명"])); c1.append(el("small", null, STRATS.find((x) => x.key === t["전략"])?.name || t["전략"])); tr.append(c1);
+      tr.append(el("td", "n", `${fmtD(t["매수일"])} ${num(t["매수가"])}\n${t["매도일"] && t["매도일"] !== "None" ? fmtD(t["매도일"]) : "보유 중"} ${num(t["매도가"])}`));
+      tr.append(el("td", null, t["청산"]));
+      tr.append(el("td", `n ${sign(t["수익률"])}`, `${P(t["수익률"])}\nR ${t["R"]}`));
+      t2.append(tr);
+    }
+    d.append(t2); k.append(d);
+  }
+  l.append(k);
+}
+
 function renderConditionStudy(l, bt) {
   const cs = bt["조건검증"]; if (!cs) return;
   const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%p`;
@@ -1241,6 +1282,7 @@ function renderBacktest(statsBox) {
     if (bt["판정"]?.[sx.key]) k.append(el("div", "verdict", bt["판정"][sx.key]));
     l.append(k);
   }
+  renderPortfolio(l, bt);
   renderConditionStudy(l, bt);
   const sv = bt["슈팅_진입방식"];
   if (sv && Object.keys(sv).length) {

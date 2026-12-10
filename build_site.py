@@ -128,6 +128,10 @@ def main():
     kst = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
     bt_path = RESULTS / "backtest" / "summary.json"
     backtest = json.loads(bt_path.read_text(encoding="utf-8")) if bt_path.exists() else None
+    pt = RESULTS / "backtest" / "portfolio_trades.csv"
+    if backtest is not None and pt.exists():
+        trd = pd.read_csv(pt, dtype={"종목코드": str, "신호일": str, "매수일": str, "매도일": str})
+        backtest["포트폴리오_거래"] = json.loads(trd.sort_values("매수일", ascending=False).to_json(orient="records", force_ascii=False))
     if backtest:
         backtest["판정"], backtest["월별양수비율"], backtest["통과"] = verdicts(RESULTS / "backtest" / "signals.csv", backtest)
     gh_token = os.getenv("DASHBOARD_GH_TOKEN") or None   # vault.py site 단계에서 통째로 암호화됨
