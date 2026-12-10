@@ -92,9 +92,54 @@ def register(picks: pd.DataFrame, day: str) -> pd.DataFrame:
         rg = regs.get(r["시장"])
         r["국면"] = rg
         r["구분"] = "매수 후보" if r["전략"] in RG.BUY_PATTERNS else "관찰"
-        r["청산방식"] = "추적" if rg == "상승장" else "목표"
+        r["청산방식"] = "스윙A"                                   # 운영 청산 = 단기 스윙 A (이전 등록분은 기록된 방식 그대로 채점)
     log(f"  {day} 신규 등록 {len(new)}건")
     return pd.concat([picks, pd.DataFrame(new)], ignore_index=True) if new else picks
+
+
+def _score_swing(r: dict, h: pd.DataFrame, ib, k0: int, px: float) -> dict:
+    """단기 스윙 A 채점: 손절 = max(계획 손절, 체결가 − ATR22) → 체결일 저가 −0.5% 로 한 번 더 좁힘,
+    5일 안 +1R 절반 익절·손절 본전 → 10일선 이탈 정리, 5일째 무반응 정리, 최대 20일. 수익률은 절반 익절을 반영한 평균."""
+    seg = h.iloc[max(0, k0 - 22):k0]
+    atr = None
+    if len(seg) >= 5:
+        pc = seg["종가"].shift(1)
+        atr = float(pd.concat([seg["고가"] - seg["저가"], (seg["고가"] - pc).abs(), (seg["저가"] - pc).abs()], axis=1).max(axis=1).mean())
+    stop0 = max(float(r["손절"]), px - atr) if atr else float(r["손절"])
+    stop, R1, half, got, exit_ = stop0, px + (px - stop0), False, 0.0, None
+    for i, k in enumerate(range(k0, min(k0 + 20, len(h)))):
+        o, hi, lo, cl = (float(h[c].iloc[k]) for c in ("시가", "고가", "저가", "종가"))
+        tag = "본전 손절" if half else "손절"
+        if k > k0 and o <= stop:
+            exit_ = (k, o, tag + "(갭)"); break
+        if lo <= stop:
+            exit_ = (k, stop, tag); break
+        if not half and i < 5 and hi >= R1:
+            half, got, stop = True, (R1 if k == k0 else max(o, R1)), max(stop, px)
+        if k == k0 and lo * 0.995 < px:
+            stop = max(stop, lo * 0.995)
+        ma10 = float(h["종가"].iloc[max(0, k - 9):k + 1].mean())
+        if i + 1 >= 20:
+            exit_ = (k, cl, "기간만료"); break
+        if i + 1 == 5 and not half and cl <= px:
+            exit_ = (k, cl, "시간 손절(5일 무반응)"); break
+        if half and cl < ma10:
+            exit_ = (k, cl, "10일선 이탈(절반 익절 후)"); break
+    last_k = exit_[0] if exit_ else len(h) - 1
+    last_px = exit_[1] if exit_ else float(h["종가"].iloc[-1])
+    avg = (got + last_px) / 2 if half else last_px
+    r.update(손절=round(stop0, 2), 최근가=round(last_px, 2), 최근일=h.index[last_k].strftime("%Y%m%d"),
+             수익률=round(avg / px - 1, 4), R=round((avg - px) / (px - stop0), 2) if px > stop0 else None)
+    if exit_:
+        r.update(상태="종료", 청산일=h.index[exit_[0]].strftime("%Y%m%d"), 청산가=round(avg, 2), 청산사유=exit_[2])
+    if ib is not None and len(ib):
+        try:
+            a = float(ib["시가"].iloc[ib.index.searchsorted(h.index[k0])])
+            b = float(ib["종가"].iloc[min(ib.index.searchsorted(h.index[last_k]), len(ib) - 1)])
+            r["지수수익률"] = round(b / a - 1, 4)
+        except Exception:  # noqa: BLE001
+            pass
+    return r
 
 
 def score_one(r: dict, h: pd.DataFrame, ib: pd.DataFrame | None) -> dict:
@@ -117,6 +162,8 @@ def score_one(r: dict, h: pd.DataFrame, ib: pd.DataFrame | None) -> dict:
         fill = (p, float(h["시가"].iloc[p]))
     k0, px = fill
     r.update(체결일=h.index[k0].strftime("%Y%m%d"), 체결가=round(px, 2), 상태="보유")
+    if r.get("청산방식") == "스윙A":
+        return _score_swing(r, h, ib, k0, px)
     trail = r.get("청산방식") == "추적"                         # 상승장: 샹들리에 추적 손절, 고정 목표 없음, 최대 40일
     hold = 40 if trail else HOLD_DAYS
     atr = None

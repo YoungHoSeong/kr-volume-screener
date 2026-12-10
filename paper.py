@@ -10,8 +10,9 @@
 - 주문: 신호 다음 거래일부터. 진입 대기(진입상태에 '대기')이거나 신호 종가가 진입가 +3% 위면 10거래일 지정가,
         아니면 다음날 시가. 시가가 손절 이하이면 취소.
 - 수량: 계좌 위험 2%(= 총자산 × 2% ÷ (체결가 − 손절)), 국면별 비중 상한, 남은 현금 중 가장 작은 값. 최대 6종목(집중 운용).
-- 청산: 시가가 손절 이하 → 시가, 장중 손절 → 손절가, 목표 도달 → 목표가(상승장은 목표 없이 추적 손절),
-        보유 한도일 종가. 같은 날 손절·목표 둘 다 닿으면 손절로 본다.
+- 청산 (운영 규칙 = 단기 스윙 A): 손절 = 계획 손절과 (체결가 − ATR22) 중 높은 값, 체결일 장 마감 후 체결일 저가 −0.5% 로 한 번 더 좁힘.
+        5거래일 안 +1R 도달 → 절반 익절·남은 물량 손절 본전 → 종가가 10일선 아래면 정리.
+        5거래일째 종가가 체결가 이하면 정리(시간 손절), 최대 20거래일. 시가가 손절 이하면 시가. 같은 날 손절·익절 둘 다면 손절.
 - 비용: 왕복 0.3%(수수료·세금·슬리피지) 를 매도 시 반영.
 - 계좌 두 개를 같이 기록한다.
     규칙대로: 하락장에는 신규 매수 안 함 (운영 규칙)
@@ -45,7 +46,7 @@ ORDER_COLS = ["신호일", "종목코드", "종목명", "시장", "업종", "전
 
 # 장부(ledger.csv) 열 — 앱으로 옮길 때 그대로 테이블 스키마로 쓴다
 LEDGER_COLS = ["상태", "사유", "주문방식", "비중상한", "체결일", "체결가", "수량", "매수금액", "체결시_총자산", "청산방식", "보유일",
-               "현재손절", "MFE", "MAE", "청산일", "청산가", "청산사유", "평가가", "평가일", "손익금액", "수익률", "R", "지수수익률"]
+               "현재손절", "익절1R", "남은수량", "절반익절일", "절반익절가", "MFE", "MAE", "청산일", "청산가", "청산사유", "평가가", "평가일", "손익금액", "수익률", "R", "지수수익률"]
 
 
 def log(*a):
@@ -157,19 +158,20 @@ def replay(orders: pd.DataFrame, hist: dict, cal: list[str], playbook: dict, idx
             if len(pos) >= MAX_POS:
                 row.update(상태="건너뜀", 사유="보유 종목 수 한도"); continue
             eq = equity(d)
-            amt = min(cash, eq * o["비중"], eq * RISK / (fill - o["손절"]) * fill)
+            h = hist[t]
+            k = h.index.get_loc(pd.Timestamp(d))
+            atr = _atr(h, k)
+            stop = max(o["손절"], fill - atr) if atr else o["손절"]          # 단기 스윙: 손절을 진입가 − ATR 로 좁힘
+            amt = min(cash, eq * o["비중"], eq * RISK / (fill - stop) * fill)
             q = int(amt // fill)
             if q <= 0:
                 row.update(상태="건너뜀", 사유="금액 부족"); continue
             cash -= q * fill
-            h = hist[t]
-            k = h.index.get_loc(pd.Timestamp(d))
-            atr = _atr(h, k) if o["모드"] == "trail" else None
             pos[t] = {**o, "체결가": fill, "수량": q, "체결일": d, "보유일": 0, "ATR": atr, "최고가": fill, "최저가": fill,
-                      "현재손절": o["손절"]}
+                      "손절": stop, "현재손절": stop, "1R": fill + (fill - stop), "절반": False, "회수": 0.0, "원가": q * fill, "총수량": q}
             row.update(상태="보유", 체결일=d, 체결가=round(fill, 2), 수량=q, 매수금액=round(q * fill),
-                       체결시_총자산=round(eq), 청산방식="추적 손절" if atr else "1차 저항 익절")
-        # 2) 보유 종목 청산
+                       체결시_총자산=round(eq), 청산방식="단기 스윙 A", 현재손절=round(stop, 2), 익절1R=round(pos[t]["1R"], 2))
+        # 2) 보유 종목 청산 (단기 스윙 A)
         for t in list(pos):
             p = pos[t]
             b = bar(t, d)
@@ -177,33 +179,45 @@ def replay(orders: pd.DataFrame, hist: dict, cal: list[str], playbook: dict, idx
                 continue
             op, hi, lo, cl = (float(b[c]) for c in ("시가", "고가", "저가", "종가"))
             first = p["체결일"] == d
-            trail = p["모드"] == "trail" and p["ATR"]
-            tag = "손절" if p["현재손절"] <= p["손절"] else "추적 손절"
             out = None
+            tag = "본전 손절" if p["절반"] else "손절"
             if not first and op <= p["현재손절"]:
                 out = (op, tag + "(갭)")
             elif lo <= p["현재손절"]:
                 out = (p["현재손절"], tag)
-            elif not trail and hi >= p["목표"]:
-                out = (p["목표"] if first else max(op, p["목표"]), "목표")
-            p["최고가"], p["최저가"] = max(p["최고가"], hi), min(p["최저가"], lo)
-            if out is None:
+            else:
+                if not p["절반"] and p["보유일"] < RG.SWING_TIME_STOP and hi >= p["1R"]:
+                    sp = p["1R"] if first else max(op, p["1R"])
+                    qh = p["수량"] // 2
+                    if qh > 0:
+                        cash += qh * sp * (1 - COST); p["회수"] += qh * sp * (1 - COST); p["수량"] -= qh
+                    p["절반"] = True
+                    p["현재손절"] = max(p["현재손절"], p["체결가"])
+                    ledger[p["주문번호"]].update(절반익절일=d, 절반익절가=round(sp, 2))
+                if first and lo * 0.995 < p["체결가"]:
+                    p["현재손절"] = max(p["현재손절"], lo * 0.995)
                 p["보유일"] += 1
-                if p["보유일"] >= p["보유한도"]:
+                h = hist[t]; k = h.index.get_loc(pd.Timestamp(d))
+                ma10 = float(h["종가"].iloc[max(0, k - 9):k + 1].mean())
+                if p["보유일"] >= RG.SWING_MAX_HOLD:
                     out = (cl, "기간만료")
-                elif trail:
-                    p["현재손절"] = max(p["현재손절"], p["최고가"] - 3 * p["ATR"])
+                elif p["보유일"] == RG.SWING_TIME_STOP and not p["절반"] and cl <= p["체결가"]:
+                    out = (cl, "시간 손절(5일 무반응)")
+                elif p["절반"] and cl < ma10:
+                    out = (cl, "10일선 이탈")
+            p["최고가"], p["최저가"] = max(p["최고가"], hi), min(p["최저가"], lo)
             row = ledger[p["주문번호"]]
-            row.update(보유일=p["보유일"], 현재손절=round(p["현재손절"], 2),
+            row.update(보유일=p["보유일"], 현재손절=round(p["현재손절"], 2), 남은수량=p["수량"],
                        MFE=round(p["최고가"] / p["체결가"] - 1, 4), MAE=round(p["최저가"] / p["체결가"] - 1, 4))
             if out:
                 px, why = out
-                proceeds = p["수량"] * px * (1 - COST)
-                cash += proceeds
-                pnl = proceeds - p["수량"] * p["체결가"]
-                row.update(상태="청산", 청산일=d, 청산가=round(px, 2), 청산사유=why, 손익금액=round(pnl),
-                           수익률=round(px * (1 - COST) / p["체결가"] - 1, 4),
-                           R=round((px - p["체결가"]) / (p["체결가"] - p["손절"]), 2), 평가가=round(px, 2), 평가일=d)
+                cash += p["수량"] * px * (1 - COST)
+                back = p["회수"] + p["수량"] * px * (1 - COST)
+                pnl = back - p["원가"]
+                avg = back / (1 - COST) / p["총수량"]
+                row.update(상태="청산", 청산일=d, 청산가=round(avg, 2), 청산사유=why + ("(절반 익절 후)" if p["절반"] and not why.startswith("본전") else ""),
+                           손익금액=round(pnl), 수익률=round(back / p["원가"] - 1, 4),
+                           R=round((avg - p["체결가"]) / (p["체결가"] - p["손절"]), 2), 평가가=round(px, 2), 평가일=d)
                 ib = idx.get(p["시장"])
                 if ib is not None:
                     try:
@@ -230,7 +244,7 @@ def replay(orders: pd.DataFrame, hist: dict, cal: list[str], playbook: dict, idx
             wait = "대기" in str(s.get("진입상태") or "") or float(s["신호종가"]) > float(s["진입"]) * 1.03
             pend[t] = {"주문번호": oid, "시장": s.get("시장"), "진입": float(s["진입"]), "손절": float(s["손절"]),
                        "목표": float(s["목표"]), "방식": "지정가" if wait else "시가", "만료": i + (WAIT if wait else 1),
-                       "모드": pb["mode"], "보유한도": pb["hold"], "비중": pb["slot"]}
+                       "비중": pb["slot"]}
             row.update(상태="주문 대기", 주문방식=pend[t]["방식"], 비중상한=pb["slot"])
         stock = sum(p["수량"] * (last_close(t, d) or p["체결가"]) for t, p in pos.items())
         curve.append({"날짜": d, "현금": round(cash), "주식평가": round(stock), "총자산": round(cash + stock),
@@ -240,9 +254,9 @@ def replay(orders: pd.DataFrame, hist: dict, cal: list[str], playbook: dict, idx
         last = cal[-1]
         for t, p in pos.items():                                       # 보유 중: 최근 종가로 평가
             c = last_close(t, last) or p["체결가"]
-            ledger[p["주문번호"]].update(평가가=round(c, 2), 평가일=last,
-                                     손익금액=round(p["수량"] * (c * (1 - COST) - p["체결가"])),
-                                     수익률=round(c * (1 - COST) / p["체결가"] - 1, 4),
+            back = p["회수"] + p["수량"] * c * (1 - COST)
+            ledger[p["주문번호"]].update(평가가=round(c, 2), 평가일=last, 손익금액=round(back - p["원가"]),
+                                     수익률=round(back / p["원가"] - 1, 4),
                                      R=round((c - p["체결가"]) / (p["체결가"] - p["손절"]), 2))
     led = pd.DataFrame(list(ledger.values()))
     led = led.reindex(columns=["주문번호", *ORDER_COLS, *[c for c in LEDGER_COLS if c not in ORDER_COLS]])
@@ -295,6 +309,7 @@ def summarize(ledger: pd.DataFrame, curve: pd.DataFrame, idx: dict, capital: flo
             out[name] = {str(k): _stats(g) for k, g in done.groupby(col)}
     out["월별자산"] = {m: int(v) for m, v in eq.groupby(eq.index.astype(str).str[:6]).last().items()}
     keep = ["주문번호", "신호일", "종목코드", "종목명", "시장", "전략명", "국면", "상태", "사유", "주문방식", "진입", "손절", "현재손절",
+            "익절1R", "남은수량", "절반익절일", "절반익절가",
             "목표", "손익비", "진입근거", "고수조건", "체결일", "체결가", "수량", "매수금액", "청산방식", "보유일", "청산일", "청산가",
             "청산사유", "평가가", "평가일", "손익금액", "수익률", "R", "MFE", "MAE", "지수수익률"]
     act = ledger[ledger["상태"].isin(["보유", "주문 대기"])]

@@ -108,12 +108,17 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
             rg = ((regimes or {}).get(mk) or {}).get("국면")
             row["시장"], row["국면"] = mk, rg
             row["대응"] = RG.PLAYBOOK_TEXT.get(rg) if rg else None
-            row["익절방식"] = "1차 저항 익절"
-            if rg == "상승장":                                   # 추세장: 샹들리에 추적 손절로 이익을 따라감
-                ch = next((r["손절"] for r in ex["규칙별"] if r["규칙"].startswith("샹들리에")), None)
-                if ch and ch < close:
-                    lv["무효화"] = max(lv["무효화"], ch)
-                row["익절방식"] = "추적 손절 (고정 목표 없음)"
+            # 운영 청산 = 단기 스윙 A: 손절 = 구조 손절과 (매수가 − ATR22) 중 높은 값, +1R 절반 익절 → 10일선 이탈 정리
+            a22 = ex.get("ATR22") or 0
+            buy = float(h["매수가"])
+            sw = max(float(lv["무효화"]), buy - a22) if a22 else float(lv["무효화"])
+            if sw >= buy:                                        # 구조 손절이 이미 매수가 위(수익 중 상향)면 그대로
+                sw = float(lv["무효화"])
+            lv["무효화"] = round(sw)
+            row["익절1R"] = round(buy + (buy - sw)) if buy > sw else None
+            row["MA10"] = round(float(hist["종가"].tail(10).mean()))
+            row["ATR"] = round(a22) if a22 else None
+            row["익절방식"] = "단기 스윙 A"
             row.update({
                 "기준일": hist.index[-1].strftime("%Y%m%d"), "종가": round(close),
                 "전일대비": round(close / float(hist["종가"].iloc[-2]) - 1, 4),
@@ -125,9 +130,16 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
                 "MA배열": m["MA배열"], "MA20": m["MA20"], "MA60": m["MA60"],
                 "20일고점대비": tm.get("20일고점대비"), "수익률_5일": m["수익률_5일"], "수익률_20일": m["수익률_20일"],
             })
+            row["MA10"] = row.get("MA10")
             row["상태"], row["상태설명"] = holding_status(row)
-            if row["익절방식"].startswith("추적") and row["상태"] == "target":
-                row["상태"], row["상태설명"] = "hold", "상승장 — 1차 저항 근접이지만 추적 손절로 계속 보유하는 구간"
+            r1 = row.get("익절1R")
+            if row["상태"] in ("hold", "target", "weak") and r1:
+                if close >= r1:
+                    row["상태"], row["상태설명"] = "target", "+1R 도달 — 절반 익절, 남은 물량 손절을 매수가로 · 나머지는 10일선 이탈 시 정리"
+                    if close < row["MA10"]:
+                        row["상태설명"] = "+1R 위지만 10일선 아래 — 절반 익절했다면 나머지 정리 검토"
+                elif row["상태"] == "target":
+                    row["상태"], row["상태설명"] = "hold", f"1차 저항 근처 · 단기 스윙 기준 +1R({r1:,}원) 전이라 보유"
             if rg == "하락장" and row["상태"] == "hold":
                 row["상태설명"] += " · 하락장: 반등 시 비중 축소 검토"
         except Exception as e:  # noqa: BLE001
@@ -193,6 +205,8 @@ def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict,
                     "총점": int(r["총점"]), "공시_리스크": nz(r.get("공시_리스크")),
                     "고수조건": nz(r.get("고수조건")), "목표근거": lv.get("목표근거"),
                     "진입근거": nz(r.get("진입근거")), "진입상태": nz(r.get("진입상태")),
+                    "ATR": nz(lv.get("ATR") or r.get("ATR")), "스윙손절": nz(lv.get("스윙손절") or r.get("스윙손절")),
+                    "스윙1R": nz(lv.get("스윙1R") or r.get("스윙1R")),
                     "국면": ((regimes or {}).get(r["시장"]) or {}).get("국면"),
                     "대응": RG.PLAYBOOK_TEXT.get(((regimes or {}).get(r["시장"]) or {}).get("국면"), None),
                 })
@@ -238,7 +252,8 @@ def ai_holdings(holdings: list[dict]) -> dict:
               "와이코프, 피보나치, 앵커드 VWAP)과 합의선을 읽고 종합 판단을 한국어 3~4문장으로 쓴다. "
               "반드시: (1) 지금 차트가 어느 패턴에 가장 가까운지, (2) 손절 기준선들이 어디에 모여 있는지(밀집 구간), "
               "(3) 어떤 가격을 지키면 유효하고 어디를 이탈하면 무효인지, (4) 위쪽 저항: 근접저항(현재가 +3% 이내)이 있으면 "
-              "'바로 위 근접 저항'으로, 합의_목표는 '그 위 목표선'으로 구분해 둘 다 쓴다(화면의 익절 참고 = 합의_목표). "
+              "'바로 위 근접 저항'으로, 합의_목표는 '그 위 목표선'으로 구분해 둘 다 쓴다. "
+              "운영 청산 규칙은 단기 스윙 A다: 손절은 입력의 무효화(매수가 − ATR 기준), +1R(익절1R)에서 절반 익절, 나머지는 10일선(MA10) 이탈 시 정리. 이 기준으로 지금 위치를 설명한다. "
               "입력 수치만 쓰고, 매수·매도·비중을 지시하지 말고 '참고선'으로 표현한다. "
               "출력은 JSON 객체 하나만: {\"종목코드\": \"판단 문장\", ...}. 다른 텍스트 금지.")
     user = json.dumps(items, ensure_ascii=False, default=str, separators=(",", ":"))
@@ -334,7 +349,7 @@ def main():
         "보유": holdings, "진입참고_근처": near,
         "국면": regimes, "매수패턴": list(RG.BUY_PATTERNS),
         "검증통과_전략": passed,
-        "규칙": {"손절 참고": "전문가 규칙 합의선 (상승장은 샹들리에 추적 손절)", "익절 참고": "진입가 +3% 넘는 첫 저항 (상승장은 추적)",
+        "규칙": {"손절 참고": "단기 스윙 A: 전문가 규칙 합의선과 (매수가 − ATR22) 중 가까운 쪽", "익절 참고": "+1R(손절폭만큼 상승)에서 절반 익절 → 나머지는 10일선 이탈 시 정리, 5거래일 무반응이면 정리",
                  "진입 참고 근처": f"검증 통과 패턴(눌림목·고갈 후 첫 증가), 현재가가 진입 참고가 ±{int(NEAR_BAND * 100)}% 이내, 손익비 1.5:1 이상"},
     }
     out["AI"] = ai_comment({k: out[k] for k in ("기준일", "시장_캘린더_경고", "전일_브리핑_요약", "검증통과_전략", "국면")}

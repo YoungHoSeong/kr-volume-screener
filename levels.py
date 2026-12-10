@@ -191,6 +191,10 @@ def candidate_levels(h: pd.DataFrame, lv: dict, cfg: S.Config) -> dict:
         "2차저항": round(t2) if t2 else None, "2차근거": t2_src,
         "근접저항": round(min(near)) if near else None, "근접저항근거": near_src,
         "저항후보": " · ".join(f"{x:,.0f}원 {'/'.join(dict.fromkeys(ns))}" for x, ns in cand_txt),
+        # 운영 청산 = 단기 스윙 A: 손절을 진입가 − ATR 로 좁히고 +1R 에서 절반 익절
+        "ATR": round(a22) if a22 else None,
+        "스윙손절": round(max(stop, entry - a22)) if a22 else round(stop),
+        "스윙1R": round(entry + (entry - max(stop, entry - a22))) if a22 else round(entry + (entry - stop)),
     }
 
 
