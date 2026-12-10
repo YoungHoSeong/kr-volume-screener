@@ -33,7 +33,7 @@ import regime as RG
 
 OUT, RES = Path("out"), Path("results")
 PAPER = RES / "paper"
-CAPITAL = 1_000_000
+CAPITAL = 10_000_000   # 가상 매매 시작 총자산 1천만원
 RISK, MAX_POS, WAIT, COST = 0.02, 10, 10, 0.003
 FILES = {"pullback": ("눌림목", "candidates_pullback.csv"), "dryup": ("거래량 고갈 후 첫 증가", "candidates_dryup.csv")}
 ACCOUNTS = {

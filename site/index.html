@@ -1496,10 +1496,11 @@ function renderPaper() {
   const pp = DATA.paper, l = $("list");
   const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
   const W = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${Math.round(x).toLocaleString("ko-KR")}원`;
-  if (!pp || !pp["계좌"]) { l.append(el("div", "card empty", "가상 매매 기록이 아직 없습니다. 평일 18:30 스크리닝부터 매수 후보를 100만원 모의 계좌로 자동 매매해 기록합니다.")); return; }
+  if (!pp || !pp["계좌"]) { l.append(el("div", "card empty", "가상 매매 기록이 아직 없습니다. 평일 18:30 스크리닝부터 매수 후보를 1천만원 모의 계좌로 자동 매매해 기록합니다.")); return; }
   const names = Object.keys(pp["계좌"]);
+  const a0 = Object.values(pp["계좌"])[0]?.["시작금액"];
   CUR.paper = names.includes(CUR.paper) ? CUR.paper : names[0];
-  const intro = el("div", "rr pp-intro", "매수 후보를 규칙대로 100만원 모의 계좌에서 사고팝니다. 수량은 계좌 위험 2%·국면별 비중 상한, 왕복 비용 0.3% 반영. '후보 전부'는 하락장에도 사는 비교용 계좌입니다.");
+  const intro = el("div", "rr pp-intro", `매수 후보를 규칙대로 ${a0 ? Math.round(a0 / 1e4).toLocaleString("ko-KR") + "만원" : "1천만원"} 모의 계좌에서 사고팝니다. 수량은 계좌 위험 2%·국면별 비중 상한, 왕복 비용 0.3% 반영. '후보 전부'는 하락장에도 사는 비교용 계좌입니다.`);
   l.append(intro);
   const seg = el("div", "pp-seg");
   for (const n of names) {
