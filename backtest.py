@@ -435,6 +435,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                   only: tuple | None = None, mkt_ma: int | None = None, exits: dict | None = None,
                   regime: bool = False, rr_gate: bool = True, min_rs: int | None = None, leaders_only: bool = False,
                   split: bool = False, slots: dict | None = None, risk: float | None = None,
+                  short: str | None = None,
                   capital: float = 10_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -445,7 +446,12 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
     - split=True: 분할 매수·매도 (오닐·미너비니 피라미딩)
         1차 60% 매수 → 종가가 1차 체결가 +3% 이상이면 다음 판단일 종가에 나머지 40% 추가, 손절을 1차 체결가(본전)로 올림.
         내려갈 때 추가매수(물타기)는 하지 않음.
-        1차 저항 도달 시 절반 매도 + 손절 본전, 나머지는 추적 손절(최고가 − 3×ATR) 또는 보유 한도일 종가"""
+        1차 저항 도달 시 절반 매도 + 손절 본전, 나머지는 추적 손절(최고가 − 3×ATR) 또는 보유 한도일 종가
+    - short='A'/'B': 단기 스윙 (쿨라매기·미너비니식)
+        손절 = 계획 손절과 (체결가 − ATR) 중 높은 값, 체결일 장 마감 후 체결일 저가 −0.5% 로 한 번 더 좁힘(더 높을 때만).
+        수량은 이 짧은 손절 기준 손실 2% 로 계산. 5거래일째 종가가 체결가 이하면 정리(시간 손절).
+        A: 5일 안에 +1R 도달 시 절반 익절·손절 본전, 나머지는 종가가 10일선 아래면 정리 (최대 20일)
+        B: 1차 저항 전량 익절 (최대 20일)"""
     exits = exits or {}
     gate = sig["계획_통과"].fillna(False).astype(bool) if rr_gate else pd.Series(True, index=sig.index)
     cand = sig[(sig["날짜"].isin(days)) & gate & (~sig["전략"].isin(exclude)) & sig["계획_목표"].notna()].copy()
@@ -495,9 +501,18 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                 del pend[t]
                 if fill <= o["손절"] or (o["목표"] and fill >= o["목표"]) or len(pos) >= max_pos:
                     continue
+                atr0 = None
+                h0 = hist[t]; k0 = h0.index.searchsorted(pd.Timestamp(d))
+                seg0 = h0.iloc[max(0, k0 - 22):k0]
+                if len(seg0) >= 5:
+                    pc0 = seg0["종가"].shift(1)
+                    atr0 = float(pd.concat([seg0["고가"] - seg0["저가"], (seg0["고가"] - pc0).abs(), (seg0["저가"] - pc0).abs()], axis=1).max(axis=1).mean())
+                stop0 = o["손절"]
+                if short and atr0:
+                    stop0 = max(stop0, fill - atr0)
                 amt = min(cash, equity(d) * o.get("비중", slot))
                 if risk:                                         # 한 종목 손절 손실 ≤ 총자산 × risk
-                    amt = min(amt, equity(d) * risk / (fill - o["손절"]) * fill)
+                    amt = min(amt, equity(d) * risk / (fill - stop0) * fill)
                 q = int(amt // fill)
                 if q <= 0:
                     continue
@@ -516,8 +531,11 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                         pc = seg["종가"].shift(1)
                         tr_ = pd.concat([seg["고가"] - seg["저가"], (seg["고가"] - pc).abs(), (seg["저가"] - pc).abs()], axis=1).max(axis=1)
                         atr = float(tr_.mean())
+                if short:
+                    o = {**o, "손절": stop0}
+                    atr = atr0
                 pos[t] = {**o, "매수가": fill, "수량": q, "매수일": d, "보유일": 0, "모드": ex.get("mode", "target"),
-                          "보유한도": ex.get("hold", hold), "ATR": atr, "최고가": fill, "초기손절": o["손절"],
+                          "보유한도": 20 if short else ex.get("hold", hold), "ATR": atr, "최고가": fill, "초기손절": o["손절"],
                           "추가수량": q2, "원가": q * fill, "회수": 0.0, "절반매도": False, "총수량": q}
         # 2) 보유 종목 청산 확인 (체결 당일 포함)
         for t in list(pos):
@@ -526,6 +544,46 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
             if op is None:
                 continue
             out = None
+            if short:                                            # 단기 스윙 청산
+                first = p["매수일"] == d
+                R = p["매수가"] - p["초기손절"]
+                if not first and op <= p["손절"]:
+                    out = (op, "손절(갭)" if not p["절반매도"] else "본전 손절")
+                elif lo <= p["손절"]:
+                    out = (p["손절"], "손절" if not p["절반매도"] else "본전 손절")
+                elif short == "B" and hi >= p["목표"]:
+                    out = (p["목표"] if first else max(op, p["목표"]), "목표")
+                else:
+                    if short == "A" and not p["절반매도"] and p["보유일"] < 5 and hi >= p["매수가"] + R:
+                        sp = p["매수가"] + R if first else max(op, p["매수가"] + R)
+                        qh = p["수량"] // 2
+                        if qh > 0:
+                            cash += qh * sp * (1 - COST_ROUNDTRIP); p["회수"] += qh * sp * (1 - COST_ROUNDTRIP); p["수량"] -= qh
+                        p["절반매도"] = True
+                        p["손절"] = max(p["손절"], p["매수가"])
+                    if first:                                    # 체결일 저가로 손절 한 번 더 좁힘
+                        p["손절"] = max(p["손절"], lo * 0.995) if lo * 0.995 < p["매수가"] else p["손절"]
+                    p["보유일"] += 1
+                    h = hist[t]; k = h.index.get_loc(pd.Timestamp(d))
+                    ma10 = float(h["종가"].iloc[max(0, k - 9):k + 1].mean())
+                    if p["보유일"] >= p["보유한도"]:
+                        out = (cl, "기간만료")
+                    elif p["보유일"] == 5 and not p["절반매도"] and cl <= p["매수가"]:
+                        out = (cl, "시간 손절(5일 무반응)")
+                    elif short == "A" and p["절반매도"] and cl < ma10:
+                        out = (cl, "10일선 이탈")
+                if out:
+                    back = p["회수"] + p["수량"] * out[0] * (1 - COST_ROUNDTRIP)
+                    cost = p["원가"]
+                    cash += p["수량"] * out[0] * (1 - COST_ROUNDTRIP)
+                    r = back / cost - 1
+                    avg_sell = back / (1 - COST_ROUNDTRIP) / p["총수량"]
+                    trades.append({"신호일": p["신호일"], "매수일": p["매수일"], "매도일": str(d), "종목코드": t, "종목명": p["종목명"],
+                                   "전략": p["전략"], "국면": p.get("국면"), "매수가": round(p["매수가"]), "매도가": round(avg_sell),
+                                   "청산": out[1] + ("(절반 익절 후)" if p["절반매도"] and out[1] != "본전 손절" else ""),
+                                   "수익률": round(r, 4), "R": round((avg_sell - p["매수가"]) / R, 2) if R > 0 else None})
+                    del pos[t]
+                continue
             trail = (p["모드"] == "trail" or p["절반매도"]) and p["ATR"]
             if split and not p["절반매도"] and p["매수일"] != d and hi >= p["목표"] and op > p["손절"] and lo > p["손절"]:
                 sp = max(op, p["목표"])                         # 1차 저항: 절반 매도, 손절 본전
@@ -921,6 +979,9 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
                 ("8-집중 8번 + 6종목 집중(20·15%, 손실 2%)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE}),
                 ("8-집중분할 8-집중 + 분할 매수·매도", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "split": True}),
                 ("7-집중 7번 + 6종목 집중", {"only": TWO, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE}),
+                ("16 단기 스윙 A (8-집중 기반, +1R 절반·10일선)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
+                ("17 단기 스윙 B (8-집중 기반, 1차 저항 전량)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "B"}),
+                ("16-7 단기 스윙 A (눌림목+고갈후증가)", {"only": TWO, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("7-분할 7번 + 분할 매수·매도", {"only": TWO, "regime": True, "split": True, "slots": SPREAD_SLOTS}),
                 ("9 쌍바닥·역H&S 돌파 진입", {"only": ("bottom",), "regime": True, "slots": SPREAD_SLOTS, "rr_gate": False}),
                 ("10 쌍바닥·역H&S 넥라인 눌림 진입", {"only": ("bottom_tb",), "regime": True, "slots": SPREAD_SLOTS, "rr_gate": False}),
