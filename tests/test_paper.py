@@ -33,11 +33,16 @@ assert r["청산사유"].startswith("손절") and -0.04 < r["수익률"] < 0, r.
 # 3) 5일 무반응 → 시간 손절
 led, _ = P.replay(pd.DataFrame([order("C")]), {"C": bars(pre + [100] * 10, rng=0.004)}, cal, pb)
 assert led.iloc[0]["청산사유"].startswith("시간 손절"), led.iloc[0].to_dict()
-# 4) 하락장: 규칙대로는 건너뜀, 후보 전부는 비중 10%로 체결
-led, _ = P.replay(pd.DataFrame([order("D", 국면="하락장")]), {"D": bars(pre + [100, 102])}, cal, pb)
+# 4) 하락장: 규칙대로는 건너뜀, 섹터·테마 기준은 업종·테마 상승일 때만 비중 10%로 체결
+led, _ = P.replay(pd.DataFrame([order("D", 국면="하락장", 업종추세="상승")]), {"D": bars(pre + [100, 102])}, cal, pb)
 assert led.iloc[0]["상태"] == "건너뜀", led.iloc[0].to_dict()
-led, _ = P.replay(pd.DataFrame([order("D", 국면="하락장")]), {"D": bars(pre + [100, 102])}, cal, P.ACCOUNTS["후보 전부"])
+st = P.ACCOUNTS["섹터·테마 기준"]
+led, _ = P.replay(pd.DataFrame([order("D", 국면="하락장", 업종추세="상승")]), {"D": bars(pre + [100, 102])}, cal, st)
 assert led.iloc[0]["수량"] == 10000, led.iloc[0].to_dict()
+led, _ = P.replay(pd.DataFrame([order("D", 국면="상승장", 업종추세="하락", 상승테마=None)]), {"D": bars(pre + [100, 102])}, cal, st)
+assert led.iloc[0]["상태"] == "건너뜀" and "업종" in led.iloc[0]["사유"], led.iloc[0].to_dict()
+led, _ = P.replay(pd.DataFrame([order("D", 국면="횡보장", 업종추세="횡보", 상승테마="보안주(정보)")]), {"D": bars(pre + [100, 102])}, cal, st)
+assert led.iloc[0]["수량"] == 15000, led.iloc[0].to_dict()
 # 5) 크게 오르면 절반 익절 후 10일선 이탈까지 보유
 up = pre + [100, 103, 106, 110, 114, 118, 121, 123, 124, 124, 120, 115, 110]
 led, _ = P.replay(pd.DataFrame([order("E")]), {"E": bars(up)}, cal, pb)

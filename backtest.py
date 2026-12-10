@@ -421,7 +421,8 @@ def monthly(eq: pd.Series, capital: float) -> dict:
     return {m: round(float(me[m] / prev[m] - 1), 4) for m in me.index}
 
 
-from regime import REGIME_PLAYBOOK, market_regime, MAX_POS, RISK_PER_TRADE, SPREAD_SLOTS  # noqa: E402
+from regime import REGIME_PLAYBOOK, market_regime, MAX_POS, RISK_PER_TRADE, SPREAD_SLOTS, DOWN_SLOT  # noqa: E402
+import groups as G  # noqa: E402
 
 
 def _slot_text(regime: bool, slots: dict | None, slot: float) -> str:
@@ -435,7 +436,8 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                   only: tuple | None = None, mkt_ma: int | None = None, exits: dict | None = None,
                   regime: bool = False, rr_gate: bool = True, min_rs: int | None = None, leaders_only: bool = False,
                   split: bool = False, slots: dict | None = None, risk: float | None = None,
-                  short: str | None = None, limit_all: bool = False,
+                  short: str | None = None, limit_all: bool = False, group_gate: str | None = None,
+                  us_prio: bool = False,
                   capital: float = 10_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -452,7 +454,10 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
         수량은 이 짧은 손절 기준 손실 2% 로 계산. 5거래일째 종가가 체결가 이하면 정리(시간 손절).
         A: 5일 안에 +1R 도달 시 절반 익절·손절 본전, 나머지는 종가가 10일선 아래면 정리 (최대 20일)
         B: 1차 저항 전량 익절 (최대 20일)
-    - limit_all=True: '지금 구간' 종목도 다음날 시가 대신 진입가 지정가(10거래일)로만 체결 — 갭상승 추격 매수 없음"""
+    - limit_all=True: '지금 구간' 종목도 다음날 시가 대신 진입가 지정가(10거래일)로만 체결 — 갭상승 추격 매수 없음
+    - group_gate='sector' / 'sector_theme': 매수 여부를 지수 국면 대신 종목의 업종(또는 업종·테마) 추세로 결정.
+        업종 추세 상승(또는 소속 테마 하나라도 상승)일 때만 매수, 지수 국면은 비중만 조절(하락장도 10%로 매수)
+    - us_prio=True: 같은 날 후보 중 전날 밤 미국 연결 섹터가 +1.5% 이상인 종목을 먼저 (그 다음 총점)"""
     exits = exits or {}
     gate = sig["계획_통과"].fillna(False).astype(bool) if rr_gate else pd.Series(True, index=sig.index)
     cand = sig[(sig["날짜"].isin(days)) & gate & (~sig["전략"].isin(exclude)) & sig["계획_목표"].notna()].copy()
@@ -469,7 +474,16 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
             c = ib["종가"].astype(float)
             ok = c > c.rolling(mkt_ma).mean()
             mkt_ok[mkt] = {d.strftime("%Y%m%d"): bool(v) for d, v in ok.items()}
-    cand = cand.sort_values(["날짜", "총점"], ascending=[True, False])
+    if group_gate:
+        ok_g = cand.get("업종추세", pd.Series(index=cand.index, dtype=object)).eq("상승")
+        if group_gate == "sector_theme":
+            ok_g |= cand.get("상승테마수", pd.Series(0, index=cand.index)).fillna(0).astype(float) > 0
+        cand = cand[ok_g]
+    if us_prio:
+        cand["_us"] = (cand.get("미장등락", pd.Series(index=cand.index, dtype=float)).fillna(0) >= 0.015).astype(int)
+        cand = cand.sort_values(["날짜", "_us", "총점"], ascending=[True, False, False])
+    else:
+        cand = cand.sort_values(["날짜", "총점"], ascending=[True, False])
     by_day = {d: g for d, g in cand.groupby("날짜")}
     cal = [d for d in days]
     cash, pos, pend, trades, curve = capital, {}, {}, [], []
@@ -636,14 +650,17 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                 if mkt_ma and not mkt_ok.get(s["시장"], {}).get(d, False):
                     continue
                 rg = reg.get(s["시장"], {}).get(d) if regime else None
-                if regime and (rg is None or REGIME_PLAYBOOK[rg] is None):
+                if regime and rg is None:
                     continue
+                if regime and REGIME_PLAYBOOK[rg] is None and not group_gate:
+                    continue
+                pb_ = (REGIME_PLAYBOOK[rg] or {"mode": "target", "hold": 20, "slot": DOWN_SLOT}) if rg else None
                 close = float(s["신호종가"])
                 wait_mode = limit_all or close > s["계획_진입"] * 1.03
                 pend[t] = {"신호일": d, "종목명": s["종목명"], "전략": s["전략"], "진입": float(s["계획_진입"]),
                            "손절": float(s["계획_손절"]), "목표": float(s["계획_목표"]),
                            "방식": "지정가" if wait_mode else "시가", "만료": i + (wait if wait_mode else 1),
-                           "국면": rg, **({"청산규칙": REGIME_PLAYBOOK[rg], "비중": (slots or {}).get(rg, REGIME_PLAYBOOK[rg]["slot"])} if rg else {})}
+                           "국면": rg, **({"청산규칙": pb_, "비중": (slots or {}).get(rg, pb_["slot"])} if rg else {})}
         curve.append((d, equity(d)))
 
     last = cal[-1]
@@ -872,6 +889,89 @@ def stats(df: pd.DataFrame) -> dict:
     return o
 
 
+def annotate_groups(sig: pd.DataFrame, md: S.MarketData, hist: dict, start: str, end: str) -> dict:
+    """신호에 신호일 기준 업종 추세·상승 테마 수·전날 밤 미국 연결 섹터 등락을 붙인다 (groups.py 기준과 같음)"""
+    info = {"업종": 0, "테마": 0, "미국": 0}
+    sec_lab, stock_sec, sec_name = {}, {}, {}
+    for mkt in ("KOSPI", "KOSDAQ"):
+        try:
+            for it in md.index_list(end, mkt):
+                name = md.index_name(it)
+                try:
+                    h = md.index_ohlcv(start, end, it)
+                    if h.empty or len(h) < 100:
+                        continue
+                    lab = G.trend_labels(h["종가"])
+                    sec_lab[it] = {d.strftime("%Y%m%d"): v for d, v in lab.items()}
+                    sec_name[it] = name
+                    mem = md.index_members(it, end)
+                    for c in mem:                                    # 가장 세부적인 업종으로
+                        if c not in stock_sec or len(mem) < stock_sec[c][1]:
+                            stock_sec[c] = (it, len(mem))
+                except Exception:  # noqa: BLE001
+                    pass
+        except Exception as e:  # noqa: BLE001
+            log(f"  업종 목록 실패 {mkt}: {type(e).__name__}")
+    info["업종"] = len(sec_lab)
+    themes = {} if os.getenv("SKIP_THEMES") else LD.fetch_themes()
+    th_lab, stock_th = {}, {}
+    for name, codes in themes.items():
+        gi = G.group_index(hist, codes)
+        if gi is None:
+            continue
+        th_lab[name] = {d.strftime("%Y%m%d"): v for d, v in G.trend_labels(gi).items()}
+        for c in codes:
+            stock_th.setdefault(c, []).append(name)
+    info["테마"] = len(th_lab)
+    us = {} if os.getenv("SKIP_THEMES") else G.fetch_us(start, end)
+    info["미국"] = len(us)
+    us_cache: dict[str, dict] = {}
+
+    def apply(df: pd.DataFrame) -> pd.DataFrame:
+        sec_t, th_n, us_g, us_m = [], [], [], []
+        for _, r in df.iterrows():
+            d, t = r["날짜"], r["종목코드"]
+            sc = stock_sec.get(t, (None,))[0]
+            sec_t.append(sec_lab.get(sc, {}).get(d) if sc else None)
+            ths = stock_th.get(t, [])
+            th_n.append(sum(1 for n in ths if th_lab.get(n, {}).get(d) == G.UP))
+            links = G.link_groups(([sec_name.get(sc)] if sc else []) + ths)
+            g, m = None, None
+            if links and us:
+                mv = us_cache.setdefault(d, G.us_group_moves(us, d))
+                vals = [(x, mv[x]) for x in links if x in mv]
+                if vals:
+                    g, m = max(vals, key=lambda x: abs(x[1]))
+            us_g.append(g); us_m.append(m)
+        df["업종추세"], df["상승테마수"], df["미장그룹"], df["미장등락"] = sec_t, th_n, us_g, us_m
+        return df
+
+    apply(sig)
+    info["apply"] = apply
+    return info
+
+
+def group_study(res: pd.DataFrame) -> dict:
+    """매수 패턴(눌림목·고갈 후 첫 증가) 손익비 통과 신호의 5·10일 성과를 업종·테마 추세, 전날 미국 섹터 등락으로 나눠 본다"""
+    sub = res[res["전략"].isin(("pullback", "dryup"))]
+    if "계획_통과" in sub:
+        sub = sub[sub["계획_통과"].fillna(False).astype(bool)]
+    out = {}
+    def cell(m):
+        x = sub[m]
+        return {"건수": int(len(x)), **{f"평균_{n}일": round(float(x[f"수익률_{n}일"].mean()), 4) if len(x) else None for n in (5, 10)},
+                "승률_10일": round(float((x["수익률_10일"] > 0).mean()), 3) if len(x) else None}
+    if "업종추세" in sub:
+        out["업종추세"] = {k: cell(sub["업종추세"] == k) for k in ("상승", "횡보", "하락")}
+        out["업종또는테마_상승"] = {"예": cell((sub["업종추세"] == "상승") | (sub["상승테마수"] > 0)),
+                                "아니오": cell(~((sub["업종추세"] == "상승") | (sub["상승테마수"] > 0)))}
+    if "미장등락" in sub:
+        m = sub["미장등락"].astype(float)
+        out["전날_미국_연결섹터"] = {"강세(+1.5%↑)": cell(m >= 0.015), "보통": cell(m.between(-0.015, 0.015)),
+                                "약세(-1.5%↓)": cell(m <= -0.015), "연결 없음": cell(m.isna())}
+    return out
+
+
 def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> dict:
     base = datetime.strptime(end, "%Y%m%d").date()
     start = (base - timedelta(days=int((days + 300) * 1.5))).strftime("%Y%m%d")
@@ -919,6 +1019,12 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         return summary
     sig = dedup(sig, tdays)
     log(f"[4] 중복 제거 후 {len(sig)}")
+    gi = {}
+    try:
+        gi = annotate_groups(sig, md, hist, start, end)
+        log(f"[4-1] 업종 {gi['업종']} · 테마 {gi['테마']} · 미국 지표 {gi['미국']} 연결")
+    except Exception as e:  # noqa: BLE001
+        log(f"  업종·테마·미국 연결 실패: {type(e).__name__}")
 
     base_ret = baseline_returns(hist, {d: day_rows[d] for d in test_days if d in day_rows}, cfg, names)
     res = forward(sig, hist, idx, base_ret)
@@ -964,8 +1070,16 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
     except Exception as e:  # noqa: BLE001
         log(f"  고수 조건 검증 실패: {e!r}")
     try:
+        summary["업종테마미장"] = group_study(res)
+        for k, rows_ in summary["업종테마미장"].items():           # 집계만 로그에
+            log(f"[{k}] " + " · ".join(f"{n} {c['건수']}건 10일 {c['평균_10일'] if c['평균_10일'] is not None else '-'}" for n, c in rows_.items()))
+    except Exception as e:  # noqa: BLE001
+        log(f"  업종·테마·미국 성과 분석 실패: {type(e).__name__}")
+    try:
         sim_days = test_days[-PORTFOLIO_DAYS:]
         allsig = pd.DataFrame(sigs)
+        if gi.get("apply"):
+            allsig = gi["apply"](allsig)
         TWO = ("pullback", "dryup")
         EX = {"pullback": {"mode": "trail", "hold": 40}, "dryup": {"mode": "target", "hold": 5}}
         NB = ("bottom", "bottom_tb", "base")
@@ -982,6 +1096,9 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
                 ("7-집중 7번 + 6종목 집중", {"only": TWO, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE}),
                 ("18 8-집중 + 진입가 지정가 통일", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "limit_all": True}),
                 ("18-A 단기 스윙 A + 진입가 지정가 통일", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True}),
+                ("19 16번 + 업종 추세로 매수 결정(지수는 비중만)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "group_gate": "sector"}),
+                ("20 16번 + 업종·테마 추세로 매수 결정(지수는 비중만)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "group_gate": "sector_theme"}),
+                ("21 20번 + 전날 미장 강세 섹터 우선", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "group_gate": "sector_theme", "us_prio": True}),
                 ("16 단기 스윙 A (8-집중 기반, +1R 절반·10일선)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("17 단기 스윙 B (8-집중 기반, 1차 저항 전량)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "B"}),
                 ("16-7 단기 스윙 A (눌림목+고갈후증가)", {"only": TWO, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),

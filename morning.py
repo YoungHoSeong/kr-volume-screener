@@ -205,6 +205,8 @@ def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict,
                     "총점": int(r["총점"]), "공시_리스크": nz(r.get("공시_리스크")),
                     "고수조건": nz(r.get("고수조건")), "목표근거": lv.get("목표근거"),
                     "진입근거": nz(r.get("진입근거")), "진입상태": nz(r.get("진입상태")),
+                    "테마": nz(r.get("테마")), "업종추세": nz(r.get("업종추세")), "상승테마": nz(r.get("상승테마")),
+                    "섹터테마_통과": nz(r.get("섹터테마_통과")),
                     "ATR": nz(lv.get("ATR") or r.get("ATR")), "스윙손절": nz(lv.get("스윙손절") or r.get("스윙손절")),
                     "스윙1R": nz(lv.get("스윙1R") or r.get("스윙1R")),
                     "국면": ((regimes or {}).get(r["시장"]) or {}).get("국면"),
@@ -222,7 +224,9 @@ def ai_comment(payload: dict) -> str | None:
         return None
     system = ("너는 국내 주식 브리핑 보조다. 입력 JSON 의 수치만 써서 장 시작 전 체크포인트를 한국어 평문 5줄 이내로 쓴다. "
               "매수·매도를 권하지 말고 '확인할 것' 위주로. 보유 종목 중 손절·익절 참고 상태가 있으면 먼저 언급. "
-              "검증 미통과 전략 종목은 그렇다고 밝힌다. 시장 국면(상승/횡보/하락)과 그 국면의 대응 규칙을 첫 줄에 쓰고, 하락장이면 신규 매수 중단 권장을 분명히 밝힌다. 마지막 줄: 규칙 기반 참고이며 투자 권유가 아닙니다.")
+              "검증 미통과 전략 종목은 그렇다고 밝힌다. 시장 국면(상승/횡보/하락)과 그 국면의 대응 규칙을 첫 줄에 쓰고, 하락장이면 신규 매수 중단 권장을 분명히 밝힌다. "
+              "미장이 있으면 둘째 줄에 어젯밤 미국 지수와 크게 움직인 섹터, 그와 연결된 국내 업종·테마를 쓰고, 진입 검토 종목 중 미장연결이 강세·약세인 종목을 짚는다(참고 정보이며 아직 규칙에 반영되지 않았다고 밝힌다). "
+              "업종추세·상승테마가 있으면 지수가 하락장이어도 섹터·테마가 상승 흐름인 종목을 구분해 쓴다. 마지막 줄: 규칙 기반 참고이며 투자 권유가 아닙니다.")
     user = json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":"))
     try:
         if A.GW_URL and os.getenv("LLM_API_KEY"):
@@ -352,11 +356,33 @@ def main():
         "규칙": {"손절 참고": "단기 스윙 A: 전문가 규칙 합의선과 (매수가 − ATR22) 중 가까운 쪽", "익절 참고": "+1R(손절폭만큼 상승)에서 절반 익절 → 나머지는 10일선 이탈 시 정리, 5거래일 무반응이면 정리",
                  "진입 참고 근처": f"검증 통과 패턴(눌림목·고갈 후 첫 증가), 현재가가 진입 참고가 ±{int(NEAR_BAND * 100)}% 이내, 손익비 1.5:1 이상"},
     }
+    # 어젯밤 미국장: 지수와 섹터 → 국내 업종·테마 연결 (참고 정보, 규칙 반영은 백테스트 검증 후)
+    try:
+        import groups as G
+        us = {} if os.getenv("SKIP_THEMES") else G.fetch_us((now - timedelta(days=12)).strftime("%Y%m%d"))
+        if us:
+            last = max(s_.index[-1] for s_ in us.values())
+            mv = G.us_group_moves(us, last)
+            out["미장"] = {"기준일": last.strftime("%Y%m%d"), "지수": G.us_index_moves(us),
+                         "섹터": sorted(({"그룹": g, "등락": v, "국내": ", ".join(k for gg, _, ks in G.US_LINKS if gg == g for k in ks[:4]),
+                                        "지표": ", ".join(t for gg, ts, _ in G.US_LINKS if gg == g for t in ts)} for g, v in mv.items()),
+                                       key=lambda x: -abs(x["등락"]))}
+            for n in near + holdings:
+                links = G.link_groups([n.get("업종") or "", n.get("테마") or "", n.get("상승테마") or ""])
+                hit = [(g, mv[g]) for g in links if g in mv]
+                if hit:
+                    g, v = max(hit, key=lambda x: abs(x[1]))
+                    n["미장연결"] = {"그룹": g, "등락": v,
+                                   "판정": "강세" if v >= G.US_STRONG else "약세" if v <= G.US_WEAK else "보통"}
+            log(f"[3] 미국장 {out['미장']['기준일']} 지표 {len(us)}개 · 섹터 {len(mv)}개")
+    except Exception as e:  # noqa: BLE001
+        log(f"  미국장 실패: {type(e).__name__}")
     out["AI"] = ai_comment({k: out[k] for k in ("기준일", "시장_캘린더_경고", "전일_브리핑_요약", "검증통과_전략", "국면")}
+                           | {"미장": out.get("미장")}
                            | {"보유": [{k: h.get(k) for k in ("종목명", "수익률", "상태설명", "손절까지", "저항까지")}
                                        for h in holdings],
-                              "진입참고_근처": [{k: n[k] for k in ("종목명", "전략명", "검증통과", "진입참고대비",
-                                                                "손익비_진입참고")} for n in near[:8]]})
+                              "진입참고_근처": [{k: n.get(k) for k in ("종목명", "전략명", "검증통과", "진입참고대비",
+                                                                "손익비_진입참고", "업종추세", "상승테마", "미장연결")} for n in near[:8]]})
     d = RESULTS / "morning"
     d.mkdir(parents=True, exist_ok=True)
     txt = json.dumps(out, ensure_ascii=False, indent=1, default=str)

@@ -75,6 +75,7 @@
   .regime .rg-do { grid-column: 1 / -1; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink); line-height: 1.6; }
   .regimes { display: grid; grid-template-columns: 1fr; gap: 0; }
   .pp-intro { margin-top: 0; }
+  .regline.good { color: var(--ok); }
   .seedban { margin: 16px 0 4px; padding: 16px; border-radius: 14px; background: var(--warn-bg); border: 1px solid var(--warn); }
   .seedban > b { display: block; font-size: 17px; color: var(--warn); }
   .seedban > span { display: block; margin-top: 4px; font-size: 13px; color: var(--ink); line-height: 1.55; }
@@ -666,7 +667,7 @@ function renderLeadersThemes(l, day) {
       const li = el("div", "li");
       const top = el("div", "li-top");
       const nm = el("div"); nm.append(el("div", "li-name", r["테마"]));
-      nm.append(el("div", "li-meta", `${r["종목수"]}종목 · 주도주 ${r["주도주수"]}개 · 오늘 ${P(r["등락_1일"])}`));
+      nm.append(el("div", "li-meta", `${r["종목수"]}종목 · 주도주 ${r["주도주수"]}개 · 오늘 ${P(r["등락_1일"])}${r["추세"] ? ` · 추세 ${r["추세"]}` : ""}`));
       top.append(nm);
       li.append(top);
       const ns = el("div", "li-nums");
@@ -889,8 +890,15 @@ function mergedCard(it, day) {
   cd.insertBefore(pl, cd.children[1]);
   const rg = regimeOf(day, it.primary.c["시장"]);
   if (rg) {
-    const rl = el("div", `rr regline ${rg["국면"] === "하락장" ? "bad" : ""}`, `대응(${rg["국면"]}): ${rg["대응"]}`);
+    // 시장(지수) 국면과 종목 자신의 흐름(업종·테마)을 나눠 보여 준다 — '하락장'은 종목이 아니라 지수 판정
+    const c0 = it.primary.c, mk = c0["시장"] === "KOSPI" ? "코스피" : c0["시장"] === "KOSDAQ" ? "코스닥" : c0["시장"];
+    const rl = el("div", `rr regline ${rg["국면"] === "하락장" ? "bad" : ""}`, `시장(${mk} 지수) ${rg["국면"]} → ${rg["대응"]}`);
     cd.insertBefore(rl, cd.children[2]);
+    if (c0["업종추세"] || c0["상승테마"]) {
+      const up = c0["업종추세"] === "상승" || c0["상승테마"];
+      const own = el("div", `rr regline ${up ? "good" : ""}`, `종목 흐름: 업종 ${c0["업종"] || ""} ${c0["업종추세"] || "-"}${c0["상승테마"] ? ` · 상승 테마 ${c0["상승테마"]}` : " · 상승 테마 없음"}${up && rg["국면"] === "하락장" ? " → 지수는 하락장이지만 섹터·테마는 상승 흐름" : ""}`);
+      cd.insertBefore(own, cd.children[3]);
+    }
   }
   const bt0 = it.ents.find((e) => e.key === "bottom");
   if (bt0 && bt0.c["패턴상세"]) {
@@ -1070,6 +1078,7 @@ function render() {
     stat(s, "진입 참고 근처", String(near.length));
     $("list").replaceChildren();
     $("list").append(acctInput());
+    renderUS();
     $("list").append(el("h2", "sect", "보유 종목"));
     renderHoldings(null, true);
     $("list").append(el("h2", "sect", "아침 브리핑"));
@@ -1301,6 +1310,7 @@ function renderHoldings(statsBox, append = false) {
       lvl(h["익절1R"] ? "1차 저항(참고)" : "익절 참고", h["1차저항"], [h["저항까지"] == null ? null : pct(h["저항까지"]), short(ex0["합의_목표_규칙"])].filter(Boolean).join(" · "));
       if (ex0["근접저항"]) k.append(lb), lb.after(el("small", "nearres", `바로 위 근접 저항 ${num(ex0["근접저항"])}원 (${pct(ex0["근접저항"] / h["종가"] - 1)}) — 3% 이내라 익절 참고에서는 건너뜀`));
       if (!lb.isConnected) k.append(lb);
+      { const f = flowLine(h); if (f) k.append(f); }
       if (h["국면"]) k.append(el("div", `rr regline ${h["국면"] === "하락장" ? "bad" : ""}`, `${h["시장"] || ""} ${h["국면"]} → ${h["익절방식"] || ""}${h["익절1R"] ? ` · +1R ${num(h["익절1R"])}원 절반 익절 → 10일선 이탈 정리` : ""}`));
       { const hp = holdPlan(h); if (hp) k.append(hp); }
       const g = el("dl", "grid");
@@ -1386,6 +1396,7 @@ function renderMorning(statsBox, append = false) {
     lvl("1차 저항", n["1차저항"], n["1차저항"] ? `진입가 대비 ${pct(n["1차저항"] / n["진입참고"] - 1)}` : null);
     k.append(lb);
     if (n["진입근거"]) k.append(el("div", `zone ${n["진입상태"] === "지금 구간" ? "go" : "wait"}`, `진입 자리: ${n["진입근거"]}`));
+    { const f = flowLine(n); if (f) k.append(f); }
     { const sz = sizing(n["진입참고"], n["무효화"], { t1: n["1차저항"], t2: n["2차저항"], sw: n["스윙손절"], atr: n["ATR"], rg: n["국면"] }); if (sz) k.append(sz); }
     if (n["국면"]) k.append(el("div", `rr regline ${n["국면"] === "하락장" ? "bad" : ""}`, `${n["국면"]} → ${n["대응"] || ""}`));
     if (n["고수조건"]) { const v = verifiedConds(n["전략"]); const tg = el("div", "xtags"); String(n["고수조건"]).split(",").filter(Boolean).forEach((x) => tg.append(el("span", v.includes(x) ? "tag ver" : "tag ok", v.includes(x) ? `${x} ✓검증` : x))); k.append(tg); }
@@ -1692,7 +1703,7 @@ function renderPaper(full = false) {
   const names = Object.keys(pp["계좌"]);
   const a0 = Object.values(pp["계좌"])[0]?.["시작금액"];
   CUR.paper = names.includes(CUR.paper) ? CUR.paper : names[0];
-  const intro = el("div", "rr pp-intro", `매수 후보를 규칙대로 ${a0 ? Math.round(a0 / 1e4).toLocaleString("ko-KR") + "만원" : "1천만원"} 모의 계좌에서 사고팝니다. 수량은 계좌 위험 2%·국면별 비중 상한, 왕복 비용 0.3% 반영. '후보 전부'는 하락장에도 사는 비교용 계좌입니다.`);
+  const intro = el("div", "rr pp-intro", `매수 후보를 규칙대로 ${a0 ? Math.round(a0 / 1e4).toLocaleString("ko-KR") + "만원" : "1천만원"} 모의 계좌에서 사고팝니다. 수량은 계좌 위험 2%·국면별 비중 상한, 왕복 비용 0.3% 반영. '섹터·테마 기준'은 지수 국면 대신 종목의 업종·테마 추세로 살지 정하는 비교용 계좌입니다(지수는 비중만).`);
   if (!full) l.append(intro);
   const seg = el("div", "pp-seg");
   for (const n of names) {
@@ -1868,6 +1879,48 @@ function paperLists(l, a, led) {
     l.append(b);
   }
   if (DATA.paper?.["갱신"]) l.append(el("div", "rr", `갱신 ${DATA.paper["갱신"]}`));
+}
+
+function flowLine(x) {
+  // 종목 자신의 흐름(업종·테마 추세)과 어젯밤 미국 연결 섹터
+  const parts = [];
+  if (x["업종추세"]) parts.push(`업종 ${x["업종"] || ""} ${x["업종추세"]}`);
+  if (x["상승테마"]) parts.push(`상승 테마 ${x["상승테마"]}`);
+  const us = x["미장연결"];
+  if (us) parts.push(`어젯밤 미국 ${us["그룹"]} ${us["등락"] >= 0 ? "+" : ""}${(us["등락"] * 100).toFixed(1)}%${us["판정"] !== "보통" ? ` (${us["판정"]})` : ""}`);
+  if (!parts.length) return null;
+  const good = x["업종추세"] === "상승" || x["상승테마"] || us?.["판정"] === "강세";
+  const bad = us?.["판정"] === "약세";
+  return el("div", `rr regline ${bad ? "bad" : good ? "good" : ""}`, parts.join(" · "));
+}
+
+function renderUS() {
+  const u = DATA.morning?.["미장"];
+  if (!u) return;
+  const l = $("list");
+  l.append(el("h2", "sect", `어젯밤 미국장 (${fmtD(u["기준일"])})`));
+  const k = el("div", "card");
+  const g = el("div", "pp-grid");
+  for (const x of u["지수"] || []) {
+    const d = el("div");
+    const v = x["등락"], txt = x["단위"] === "%p" ? `${v >= 0 ? "+" : ""}${v.toFixed(2)}%p` : `${v >= 0 ? "+" : ""}${(v * 100).toFixed(1)}%`;
+    d.append(el("b", x["이름"] === "원·달러" ? null : sign(v), txt)); d.append(el("span", null, x["이름"])); g.append(d);
+  }
+  k.append(g);
+  const sec = (u["섹터"] || []).filter((x) => Math.abs(x["등락"]) >= 0.005);
+  if (sec.length) {
+    k.append(el("h3", null, "섹터 → 국내 연결"));
+    const lst = el("div", "lst");
+    for (const x of sec) {
+      const li = el("div", "li"); const top = el("div", "li-top");
+      const nm = el("div"); nm.append(el("div", "li-name", x["그룹"])); nm.append(el("div", "li-meta", `국내 ${x["국내"]} · 미국 ${x["지표"]}`));
+      top.append(nm); top.append(el("b", `li-chg ${sign(x["등락"])}`, `${x["등락"] >= 0 ? "+" : ""}${(x["등락"] * 100).toFixed(1)}%`));
+      li.append(top); lst.append(li);
+    }
+    k.append(lst);
+  }
+  k.append(el("div", "rr", "미국 섹터가 ±1.5% 넘게 움직이면 연결된 국내 후보·보유 종목에 강세·약세 표시를 붙입니다. 참고 정보이며, 규칙 반영 여부는 백테스트로 검증 중입니다."));
+  l.append(k);
 }
 
 function sparkline(vals, base) {

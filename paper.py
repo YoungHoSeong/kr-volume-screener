@@ -15,8 +15,8 @@
         5거래일째 종가가 체결가 이하면 정리(시간 손절), 최대 20거래일. 시가가 손절 이하면 시가. 같은 날 손절·익절 둘 다면 손절.
 - 비용: 왕복 0.3%(수수료·세금·슬리피지) 를 매도 시 반영.
 - 계좌 두 개를 같이 기록한다.
-    규칙대로: 하락장에는 신규 매수 안 함 (운영 규칙)
-    후보 전부: 하락장에도 매수 (종목당 최대 10%, 1차 저항 익절) — 규칙이 실제로 손실을 막는지 비교용
+    규칙대로: 지수가 하락장이면 신규 매수 안 함 (운영 규칙)
+    섹터·테마 기준: 종목의 업종 추세가 상승이거나 소속 테마 하나라도 상승일 때만 매수, 지수 국면은 비중만 (하락장 10%)
 
 python paper.py --date 20261210   # 그날 후보를 주문에 등록하고 전체 장부 재계산
 """
@@ -39,10 +39,11 @@ RISK, MAX_POS, WAIT, COST = RG.RISK_PER_TRADE, RG.MAX_POS, 10, 0.003     # 집�
 FILES = {"pullback": ("눌림목", "candidates_pullback.csv"), "dryup": ("거래량 고갈 후 첫 증가", "candidates_dryup.csv")}
 ACCOUNTS = {
     "규칙대로": dict(RG.REGIME_PLAYBOOK),
-    "후보 전부": {**RG.REGIME_PLAYBOOK, "하락장": {"mode": "target", "hold": 20, "slot": RG.DOWN_SLOT}},
+    # 매수 여부를 종목의 업종·테마 추세로 결정(지수 국면은 비중만: 상승 20 · 횡보 15 · 하락 10%) — 백테스트 시나리오 20
+    "섹터·테마 기준": {**RG.REGIME_PLAYBOOK, "하락장": {"mode": "target", "hold": 20, "slot": RG.DOWN_SLOT}, "_gate": "sector_theme"},
 }
 ORDER_COLS = ["신호일", "종목코드", "종목명", "시장", "업종", "전략", "전략명", "국면", "신호종가", "진입", "손절", "목표", "2차목표",
-              "손익비", "진입근거", "진입상태", "고수조건", "총점", "RS", "주도주", "테마"]
+              "손익비", "진입근거", "진입상태", "고수조건", "총점", "RS", "주도주", "테마", "업종추세", "상승테마"]
 
 # 장부(ledger.csv) 열 — 앱으로 옮길 때 그대로 테이블 스키마로 쓴다
 LEDGER_COLS = ["상태", "사유", "주문방식", "비중상한", "체결일", "체결가", "수량", "매수금액", "체결시_총자산", "청산방식", "보유일",
@@ -92,7 +93,8 @@ def register(orders: pd.DataFrame, day: str) -> pd.DataFrame:
                         "2차목표": nz(r.get("2차저항")), "손익비": nz(r.get("손익비_진입참고")),
                         "진입근거": nz(r.get("진입근거")), "진입상태": nz(r.get("진입상태")),
                         "고수조건": nz(r.get("고수조건")), "총점": nz(r.get("총점")), "RS": nz(r.get("RS")),
-                        "주도주": nz(r.get("주도주")), "테마": nz(r.get("테마"))})
+                        "주도주": nz(r.get("주도주")), "테마": nz(r.get("테마")),
+                        "업종추세": nz(r.get("업종추세")), "상승테마": nz(r.get("상승테마"))})
     orders = orders[orders["신호일"].astype(str) != day]                    # 같은 날 재실행은 덮어씀
     if new:
         nd = pd.DataFrame(new).sort_values("총점", ascending=False).drop_duplicates("종목코드")   # 한 종목은 점수 높은 전략 하나
@@ -235,7 +237,11 @@ def replay(orders: pd.DataFrame, hist: dict, cal: list[str], playbook: dict, idx
             pb = playbook.get(rg)
             row = {"주문번호": oid, **{k: (None if pd.isna(s.get(k)) else s.get(k)) for k in ORDER_COLS if k in s}}
             ledger[oid] = row
-            if pb is None:
+            gate = playbook.get("_gate")
+            if gate:
+                if not (s.get("업종추세") == "상승" or (isinstance(s.get("상승테마"), str) and s.get("상승테마"))):
+                    row.update(상태="건너뜀", 사유="업종·테마 추세 상승 아님"); continue
+            elif pb is None:
                 row.update(상태="건너뜀", 사유=f"{rg} 신규 매수 중단"); continue
             if t in pos or t in pend:
                 row.update(상태="건너뜀", 사유="이미 보유·대기 중"); continue

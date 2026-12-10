@@ -26,6 +26,7 @@ from xml.etree import ElementTree
 
 import numpy as np
 import pandas as pd
+import groups as G
 
 
 # ─────────────────────────────────────────────────────────────
@@ -765,6 +766,7 @@ def analyze_sectors(md: MarketData, d: str, start: str, cfg: Config) -> tuple[li
                        "52주고가대비": m["52주고가대비"], "MA배열": m["MA배열"], "저점상승여부": m["저점상승여부"],
                        "MA20": m["MA20"], "MA60": m["MA60"], **tm}
                 row["상태"] = sector_state(row)
+                row["추세"] = G.trend_now(h["종가"])             # 매수 판단용 단순 추세(상승·하락·횡보)
                 members = md.index_members(it, d)
                 row["구성종목수"] = len(members)
                 for c in members:                    # 가장 세부적인(구성종목이 적은) 업종으로 매핑
@@ -1114,6 +1116,23 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     for t, r in rows.items():
         if t in by_stock:
             r["테마"] = ", ".join(by_stock[t][:3])
+    # 업종·테마 추세: 매수 여부는 섹터·테마 흐름으로, 비중은 지수 국면으로 (groups.py)
+    sec_trend = {f"{x['업종']}|{x['시장']}": x.get("추세") for x in sectors}
+    theme_trend = {}
+    for name, codes in themes_raw.items():
+        gi = G.group_index(hists, codes, tail=160)
+        if gi is not None:
+            theme_trend[name] = G.trend_now(gi)
+    for tr_ in theme_rows:
+        tr_["추세"] = theme_trend.get(tr_["테마"])
+    for t, r in rows.items():
+        r["업종추세"] = sec_trend.get(r.get("_업종키"))
+        up_th = [n for n in by_stock.get(t, []) if theme_trend.get(n) == G.UP]
+        r["상승테마"] = ", ".join(up_th[:3]) or None
+        r["섹터테마_통과"] = bool(r["업종추세"] == G.UP or up_th)
+    print(f"  업종 추세 상승 {sum(1 for v in sec_trend.values() if v == G.UP)}/{len(sec_trend)} · 테마 추세 상승 "
+          f"{sum(1 for v in theme_trend.values() if v == G.UP)}/{len(theme_trend)} · 섹터·테마 통과 종목 "
+          f"{sum(1 for r in rows.values() if r.get('섹터테마_통과'))}", file=sys.stderr)
     leader_rows = sorted(({k: v for k, v in r.items() if not k.startswith("_")} for r in rows.values() if r.get("주도주")),
                          key=lambda x: -(x["RS"] or 0))[:60]
     print(f"  주도주 {sum(1 for r in rows.values() if r.get('주도주'))}종목 · 테마 {len(themes_raw)}개 수집, 강도 상위 {len(theme_rows)}개",
