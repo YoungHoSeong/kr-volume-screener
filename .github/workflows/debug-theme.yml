@@ -12,7 +12,12 @@ jobs:
           UA={"User-Agent":"Mozilla/5.0"}
           r=requests.get("https://finance.naver.com/sise/theme.naver?&page=1",headers=UA,timeout=15)
           print("status",r.status_code,"len",len(r.content),"enc",r.encoding)
-          t=r.content.decode("euc-kr","replace")
-          for m in re.findall(r'<a[^>]*sise_group_detail[^>]*>.{0,40}', t)[:3]: print(repr(m))
-          print("count", len(re.findall(r'sise_group_detail', t)))
+          t=r.content.decode("utf-8","replace")
+          print([m for m in re.findall(r'href="([^"]*theme[^"]*)"', t)][:8])
+          print("title", re.findall(r'<title>(.*?)</title>', t)[:1])
+          for u in ["https://m.stock.naver.com/api/stocks/theme?page=1&pageSize=5",
+                    "https://m.stock.naver.com/front-api/v1/marketIndex/theme?page=1&pageSize=5"]:
+              try:
+                  x=requests.get(u,headers=UA,timeout=15); print(u, x.status_code, x.text[:300].replace("\n"," "))
+              except Exception as e: print(u, e)
           PY
