@@ -299,7 +299,7 @@ const BUY = () => DATA["매수패턴"] || ["pullback", "dryup"];
 const TABS = [
   { key: "buy", name: "매수 후보", desc: "검증을 통과한 패턴(눌림목·고갈 후 첫 증가) 중 손익비 1.5:1 이상인 종목. 한 종목이 여러 패턴에 걸리면 한 카드로 합쳤습니다. 매매 판단은 직접 하세요." },
   { key: "watch", name: "관찰", desc: "검증을 통과하지 못한 패턴, 손익비 미달 종목, 바닥 슈팅·바닥 패턴. 바닥을 다지고 조건을 채우면 매수 후보로 넘어갑니다. 지금 사는 자리로 보지 마세요." },
-  { key: "sectors", name: "업종 흐름" },
+  { key: "sectors", name: "업종·테마·주도주" },
   { key: "backtest", name: "검증" },
 ];
 const isStrat = (x) => !x.sector && !x.combo && !x.backtest && !x.ai && !x.morning && !x.holding && !x.watch;
@@ -416,6 +416,13 @@ function card(c, strat) {
     lvl("1차 저항", T0, T0 != null && E0 ? `진입가 대비 ${pct(T0 / E0 - 1)}` : null);
     k.append(lb);
     const rr = (x) => x == null ? "-" : `${Number(x).toFixed(1)} : 1`;
+    if (c["RS"] != null || c["테마"]) {
+      const lt = el("div", "xtags");
+      if (c["주도주"] === true || c["주도주"] === "True") lt.append(el("span", "tag ver", `주도주 RS ${c["RS"]}`));
+      else if (c["RS"] != null) lt.append(el("span", "tag ok", `RS ${c["RS"]}${c["TT_충족"] != null ? ` · 트렌드 ${c["TT_충족"]}/7` : ""}`));
+      if (c["테마"]) String(c["테마"]).split(", ").slice(0, 3).forEach((x) => lt.append(el("span", "tag watch", `테마 ${x}`)));
+      k.append(lt);
+    }
     if (c["고수조건"]) {
       const ver = verifiedConds(strat?.key), tg = el("div", "xtags");
       String(c["고수조건"]).split(",").filter(Boolean).sort((a, b) => ver.includes(b) - ver.includes(a))
@@ -507,6 +514,51 @@ function merged(day) {
   const wr = (it) => (it.ents.some((e) => e.key === "bottom") ? 0 : it.ents.some((e) => e.key === "shotwatch" || e.key === "shot") ? 1 : 2);
   watch.sort((a, b) => wr(a) - wr(b) || (rrOk(b.primary.c) - rrOk(a.primary.c)) || ((b.primary.c["총점"] ?? 0) - (a.primary.c["총점"] ?? 0)));
   return { buy, watch };
+}
+
+function renderLeadersThemes(l, day) {
+  const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+  l.append(el("h2", "sect", "주도주"));
+  const ld = day.leaders || [];
+  const k = el("div", "card");
+  k.append(el("div", "rr", "RS(오닐 방식 상대강도, 1~99) 80 이상 + 미너비니 트렌드 템플릿 7개 조건 모두 충족. 시장을 이끄는 종목이며, 매수 자리(눌림)는 따로 확인하세요."));
+  if (!day.leaders) k.append(el("div", "rr", "이 날짜에는 주도주 분석이 없습니다."));
+  else if (!ld.length) k.append(el("div", "rr", "조건을 모두 채운 주도주가 없습니다 (하락장에서는 드뭅니다)."));
+  else {
+    const tb = el("table", "rtab"); const hr = el("tr");
+    ["종목", "RS", "52주 고점", "20일", "테마"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+    for (const r of ld.slice(0, 30)) {
+      const tr = el("tr");
+      const c1 = el("td"); c1.append(el("b", null, r["종목명"])); c1.append(el("small", null, `${r["종목코드"]} · ${r["시장"]}${r["업종"] ? " · " + r["업종"] : ""}`)); tr.append(c1);
+      tr.append(el("td", "n", String(r["RS"])));
+      tr.append(el("td", "n", P(r["52주고점대비"])));
+      tr.append(el("td", `n ${sign(r["수익률_20일"])}`, P(r["수익률_20일"])));
+      tr.append(el("td", null, String(r["테마"] || "-").split(", ").slice(0, 2).join(", ")));
+      tb.append(tr);
+    }
+    const w = el("div", "btwrap"); w.append(tb); k.append(w);
+  }
+  l.append(k);
+  l.append(el("h2", "sect", "테마 강도"));
+  const th = day.themes || [];
+  const k2 = el("div", "card");
+  k2.append(el("div", "rr", "네이버 금융 테마 분류 기준. 소속 종목의 5일·20일 평균 수익률, 거래대금 증가(5일/60일), 주도주 수로 점수를 매겼습니다. 대장주 = 테마 안 RS·거래대금 상위."));
+  if (!th.length) k2.append(el("div", "rr", day.themes ? "테마 정보를 가져오지 못했습니다." : "이 날짜에는 테마 분석이 없습니다."));
+  else {
+    const tb = el("table", "rtab"); const hr = el("tr");
+    ["테마", "5일 / 20일", "거래대금", "대장주"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+    for (const r of th.slice(0, 20)) {
+      const tr = el("tr");
+      const c1 = el("td"); c1.append(el("b", null, r["테마"])); c1.append(el("small", null, `${r["종목수"]}종목 · 주도주 ${r["주도주수"]} · 오늘 ${P(r["등락_1일"])}`)); tr.append(c1);
+      tr.append(el("td", `n ${sign(r["수익률_5일"])}`, `${P(r["수익률_5일"])}\n${P(r["수익률_20일"])}`));
+      tr.append(el("td", "n", r["거래대금_5대60"] == null ? "-" : `×${Number(r["거래대금_5대60"]).toFixed(1)}`));
+      tr.append(el("td", null, String(r["대장주"] || "").replace(/ · /g, "\n")));
+      tr.lastChild.style.whiteSpace = "pre-line";
+      tb.append(tr);
+    }
+    const w = el("div", "btwrap"); w.append(tb); k2.append(w);
+  }
+  l.append(k2);
 }
 
 function regimeOf(day, mkt) { return day?.meta?.["국면"]?.[mkt] || null; }
@@ -759,6 +811,8 @@ function render() {
     stat(s, "상승 추세 눌림", ds.available ? String(cnt("상승 추세 눌림")) : "-");
     stat(s, "분석 업종", ds.available ? String(ds.candidates.length) : "-");
     const l = $("list"); l.replaceChildren();
+    renderLeadersThemes(l, day);
+    l.append(el("h2", "sect", "업종 추세"));
     if (!ds.available || !ds.candidates.length) {
       const e = el("div", "card empty");
       e.append(el("b", null, ds.available ? "업종 데이터 없음" : "이 날짜에는 아직 없던 분석입니다"));

@@ -31,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 import expert_rules as E
+import leaders as LD
 import levels as L
 import screener as S
 
@@ -145,6 +146,7 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
 
     targets = set().union(*[set(x) for x in pre.values()])
     out = []
+    rs_raw_d, tt_d = {}, {}
     for t in targets:
         h = hist.get(t)
         if h is None:
@@ -176,6 +178,11 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
             flags = {f"조건_{k}": v for k, v in E.expert_flags(hh).items()}
         except Exception:  # noqa: BLE001
             flags = {}
+        try:
+            rs_raw_d[t] = LD.rs_raw(hh["종가"].astype(float))
+            tt_d[t] = bool(LD.trend_template(hh)["트렌드템플릿"])
+        except Exception:  # noqa: BLE001
+            pass
         checks = {
             "surge": (lambda r: S.exclusion_reason(r, cfg), lambda r: S.score(r, r)),
             "quiet": (lambda r: S.quiet_reject(r, cfg), S.score_quiet),
@@ -229,6 +236,10 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
                         **({"대기진입가": lv["진입참고"], "대기손절가": lv["무효화"], "목표가": lv["1차저항"],
                             "중간값": row["슈팅중간값"], "MA20": row["MA20"]}
                            if key == "shot" and (lv := S.shot_levels(row)) else {}), **plan, **flags})
+    ranks = LD.rank_rs(rs_raw_d)
+    for o in out:
+        o["RS"] = ranks.get(o["종목코드"])
+        o["주도주"] = bool(tt_d.get(o["종목코드"]) and (o["RS"] or 0) >= 80)
     return out
 
 
@@ -416,7 +427,7 @@ from regime import REGIME_PLAYBOOK, market_regime  # noqa: E402
 
 def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, exclude: tuple = (),
                   only: tuple | None = None, mkt_ma: int | None = None, exits: dict | None = None,
-                  regime: bool = False, rr_gate: bool = True,
+                  regime: bool = False, rr_gate: bool = True, min_rs: int | None = None, leaders_only: bool = False,
                   capital: float = 1_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -429,6 +440,10 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
     cand = sig[(sig["날짜"].isin(days)) & gate & (~sig["전략"].isin(exclude)) & sig["계획_목표"].notna()].copy()
     if only:
         cand = cand[cand["전략"].isin(only)]
+    if min_rs is not None and "RS" in cand:
+        cand = cand[cand["RS"].fillna(0) >= min_rs]
+    if leaders_only and "주도주" in cand:
+        cand = cand[cand["주도주"].fillna(False).astype(bool)]
     reg = {m: market_regime(ib) for m, ib in idx.items()} if regime else {}
     mkt_ok = {}
     if mkt_ma:                                                   # 시장 필터: 지수 종가 > 지수 N일선일 때만 신규 진입
@@ -868,7 +883,10 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
                 ("9-1 돌파 진입(국면 무관)", {"only": ("bottom",), "rr_gate": False}),
                 ("10-1 넥라인 눌림 진입(국면 무관)", {"only": ("bottom_tb",), "rr_gate": False}),
                 ("11-1 바닥 다짐(국면 무관)", {"only": ("base",), "rr_gate": False}),
-                ("12 8번 + 넥라인 눌림 진입", {"exclude": ("shot", "bottom", "base"), "regime": True})]
+                ("12 8번 + 넥라인 눌림 진입", {"exclude": ("shot", "bottom", "base"), "regime": True}),
+                ("13 8번 + RS 70 이상만", {"exclude": ("shot",) + NB, "regime": True, "min_rs": 70}),
+                ("14 8번 + 주도주만", {"exclude": ("shot",) + NB, "regime": True, "leaders_only": True}),
+                ("15 7번 + RS 70 이상만", {"only": TWO, "regime": True, "min_rs": 70})]
         # 코스피 종가 고점을 기준으로 '하락 전 6개월(상승장)'과 '고점 이후(하락장)'로 나눈다
         kc = idx["KOSPI"]["종가"].astype(float)
         kc = kc[(kc.index >= pd.Timestamp(test_days[0])) & (kc.index <= pd.Timestamp(test_days[-1]))]

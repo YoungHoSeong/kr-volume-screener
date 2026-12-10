@@ -1015,6 +1015,14 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
             row["합산순매수_10일_시총비"] = round(float(flow_ratio.get(t, 0)), 5)
             row["외국인_10일"] = int(flows["외국인"].loc[t].sum()) if t in flows["외국인"].index else None
             row["기관합계_10일"] = int(flows["기관합계"].loc[t].sum()) if t in flows["기관합계"].index else None
+        try:
+            import leaders as LD
+            row["_rs_raw"] = LD.rs_raw(h["종가"].astype(float))
+            tt = LD.trend_template(h)
+            tt["TT_미충족"] = ", ".join(tt.get("TT_미충족") or [])
+            row.update(tt)
+        except Exception:  # noqa: BLE001
+            pass
         rows[t] = row
 
     passed_a, passed_b, passed_c, passed_d, passed_e, passed_f = [], [], [], [], [], []
@@ -1091,6 +1099,22 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
 
         if dart is not None:
             print(f"[3] DART 공시 조회 성공 {dart_ok} / 실패 {dart_fail} / 리스크 키워드 해당 {dart_hits}", file=sys.stderr)
+
+    # 4-1) 주도주(RS + 트렌드 템플릿)와 테마
+    import leaders as LD
+    rs = LD.rank_rs({t: r.get("_rs_raw") for t, r in rows.items()})
+    for t, r in rows.items():
+        r["RS"] = rs.get(t)
+        r["주도주"] = bool(r.get("트렌드템플릿") and (r["RS"] or 0) >= 80)
+    themes_raw = LD.fetch_themes() if not os.getenv("SKIP_THEMES") else {}
+    theme_rows, by_stock = LD.theme_strength(themes_raw, rows)
+    for t, r in rows.items():
+        if t in by_stock:
+            r["테마"] = ", ".join(by_stock[t][:3])
+    leader_rows = sorted(({k: v for k, v in r.items() if not k.startswith("_")} for r in rows.values() if r.get("주도주")),
+                         key=lambda x: -(x["RS"] or 0))[:60]
+    print(f"  주도주 {sum(1 for r in rows.values() if r.get('주도주'))}종목 · 테마 {len(themes_raw)}개 수집, 강도 상위 {len(theme_rows)}개",
+          file=sys.stderr)
 
     # 5) 전략별 점수
     def build(codes, scorer, tierer, leveler=None):
@@ -1188,6 +1212,8 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         members = []
     out_dir.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(members).to_csv(out_dir / "sector_members.csv", index=False, encoding="utf-8-sig")
+    pd.DataFrame(leader_rows).to_csv(out_dir / "leaders.csv", index=False, encoding="utf-8-sig")
+    pd.DataFrame(theme_rows).to_csv(out_dir / "themes.csv", index=False, encoding="utf-8-sig")
     snap[["종목명", "시장"]].reset_index().to_csv(out_dir / "tickers.csv", index=False, encoding="utf-8-sig")
     pd.DataFrame([{k: v for k, v in w.items() if not k.startswith("_")} for w in watch]).to_csv(
         out_dir / "candidates_shotwatch.csv", index=False, encoding="utf-8-sig")

@@ -125,7 +125,9 @@ def main():
         days.append({"date": d.name, "meta": meta, "strategies": strategies,
                      "sectors": records(read_csv(sp)) if sp.exists() else None,
                      "ai_brief": ai.read_text(encoding="utf-8") if ai.exists() else None,
-                     "sector_members": records(read_csv(smp)) if smp.exists() else None})
+                     "sector_members": records(read_csv(smp)) if smp.exists() else None,
+                     "leaders": records(read_csv(d / "leaders.csv")) if (d / "leaders.csv").exists() else None,
+                     "themes": records(read_csv(d / "themes.csv")) if (d / "themes.csv").exists() else None})
     SITE.mkdir(exist_ok=True)
     kst = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
     bt_path = RESULTS / "backtest" / "summary.json"
