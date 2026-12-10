@@ -142,9 +142,16 @@ def main():
     tickers = load_tickers()
     tp = RESULTS / "tracking" / "summary.json"
     tracking = json.loads(tp.read_text(encoding="utf-8")) if tp.exists() else None
+    paper = None
+    pp = RESULTS / "paper" / "summary.json"
+    if pp.exists():
+        paper = json.loads(pp.read_text(encoding="utf-8"))
+        lp = RESULTS / "paper" / "ledger.csv"
+        if lp.exists():                                  # 전체 장부: 대시보드에서 CSV 로 내려받아 따로 집계
+            paper["장부"] = json.loads(read_csv(lp).to_json(orient="records", force_ascii=False))
     mp = RESULTS / "morning" / "latest.json"
     morning = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
-    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "morning": morning, "tracking": tracking,
+    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "morning": morning, "tracking": tracking, "paper": paper,
                                                 "gh_token": gh_token, "tickers": tickers,
                                                 "매수패턴": list(RG.BUY_PATTERNS), "국면대응": RG.PLAYBOOK_TEXT},
                                                ensure_ascii=False), encoding="utf-8")

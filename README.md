@@ -57,6 +57,7 @@
 | `expert_rules.py` | 국내 고수 조건검색식(키움·시윤주식·하승훈·돈깡) 13개 조건의 일봉 버전 |
 | `leaders.py` | RS 점수(오닐 방식), 미너비니 트렌드 템플릿, 테마 수집·강도 |
 | `backtest.py` | 1년 패널 재구성 → 전략 신호 → 성과·워크포워드·계좌 시뮬레이션 (`--reanalyze` 로 재수집 없이 재계산) |
+| `paper.py` | 가상 매매: 매수 후보를 100만원 모의 계좌 2개(규칙대로 / 후보 전부)로 매매해 주문·장부·자산곡선 기록, 전략·국면·청산사유·월별 통계 |
 | `tracker.py` | 실전 추적(포워드 테스트): 매일 후보를 기록하고 이후 시세로 체결·손절·목표·만료 채점 |
 | `morning.py` | 아침 브리핑: 보유 종목 평가(장중 가격), 오늘 진입 검토, AI 코멘트 |
 | `ai_brief.py` | 저녁 AI 브리핑 (게이트웨이/Anthropic) |
@@ -127,6 +128,7 @@
 | 백테스트 | 1년 패널을 날짜별로 재구성해 그날까지의 데이터로만 신호·레벨 계산. 다음날 시가 진입(또는 진입 자리 지정가 10일 대기), 5/10/20일 성과, 같은 날 무작위 선택(거래대금 30억↑) 대비, 월별 일관성 | `backtest.py` → 검증 탭 |
 | 워크포워드 | 조건 채택은 학습 구간과 검증 구간을 분리해 판단 | 검증 탭 "고수 검색식 조건 검증" |
 | 계좌 시뮬레이션 | 100만원, 종목당 10%, 최대 10종목, 왕복 비용 0.3%. 코스피 고점 기준 상승장·하락장 두 구간에서 방식별 비교 | 검증 탭 상단 |
+| 가상 매매 | 매수 후보를 다음 거래일부터 규칙대로 주문(시가 또는 진입가 지정가 10일), 수량 = 계좌 위험 2%·국면별 비중 상한, 국면별 청산, 왕복 0.3%. 주문 목록은 신호일에 고정하고 장부는 매번 처음부터 재계산(리플레이) | 내 계좌·아침 › 가상 매매, CSV 내려받기 |
 | 실전 추적 | 매일 후보를 진입·손절·목표 고정으로 기록하고 이후 시세로 채점 (국면별 청산 규칙 동일). 종료 30건↑·지수 대비 +·평균 R + 이면 실전 통과 | 내 계좌·아침 하단 |
 
 결과 수치는 암호화된 `results/backtest/summary.json`에 있고 대시보드 검증 탭에서 봅니다. 현재 운영 규칙(국면별 대응 + 검증 통과 패턴)은 상승장·하락장 두 구간 모두에서 플러스였던 방식입니다.
@@ -145,6 +147,8 @@
 | `sectors.csv` · `sector_members.csv` | 업종 | 상태, 수익률, 시장 대비, 업종별 관심 종목 |
 | `meta.json` | 하루 | 기준일, 출처, 지표 정의, 설정, 전략별 후보 수·제외 사유, **국면**(KOSPI·KOSDAQ: 국면, 종가, MA20, MA60, ADX, 대응) |
 | `ai_brief.md` · `ai_telegram.txt` | AI 브리핑 | |
+
+가상 매매 `results/paper/`: `orders.csv`(신호일에 고정된 주문 후보), `ledger.csv`(계좌·주문 1건당 1행: 상태, 사유, 주문방식, 체결일·가·수량, 청산일·가·사유, 보유일, 손익금액, 수익률, R, MFE·MAE, 지수수익률), `equity.csv`(계좌·날짜별 현금·주식평가·총자산), `summary.json`(계좌별 요약·통계).
 
 기타: `results/morning/latest.json`(보유·오늘 진입 검토·국면·AI), `results/tracking/picks.csv`·`summary.json`, `results/backtest/summary.json`·`signals.csv`·`portfolio_trades.csv`.
 
@@ -211,6 +215,9 @@ DASHBOARD_PASSWORD=... python vault.py unpack results.enc results   # 로컬에�
 | `bottom_pattern` | (trade_date, stock_code, pattern) | neckline, lows(JSON), breakout_date, measured_target |
 | `theme` / `theme_member` | theme_id / (theme_id, stock_code) | name, score, ret_5d, ret_20d, value_ratio, leaders |
 | `holding` | id | user_id, stock_code, buy_price, qty, memo |
+| `paper_order` | (signal_date, stock_code, strategy) | regime, signal_close, entry, stop, target, rr, entry_reason, entry_state, expert_tags, score |
+| `paper_trade` | (account, order_id) | status, reason, order_type, fill_date, fill_price, qty, exit_date, exit_price, exit_reason, hold_days, pnl, return, r, mfe, mae, index_return |
+| `paper_equity` | (account, trade_date) | cash, stock_value, total, positions, pending |
 | `tracking_pick` | id | signal_date, strategy, group, regime, exit_mode, entry, stop, target, status, fill_date, fill_price, exit_date, exit_price, exit_reason, return, r |
 | `backtest_run` / `backtest_result` | run_id | period, method(JSON) / scenario, window, final_equity, return, win_rate, trades, mdd, pf |
 

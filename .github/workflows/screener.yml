@@ -66,6 +66,16 @@ jobs:
           set -o pipefail
           python tracker.py 2>&1 | sed '/로그인 ID/d'
 
+      - name: Paper trading
+        continue-on-error: true      # 가상 매매 실패가 스크리너 결과 저장을 막지 않게
+        shell: bash
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          TZ: Asia/Seoul
+        run: |
+          python paper.py 2>&1 | sed '/로그인 ID/d'
+
       - name: AI brief
         continue-on-error: true      # AI 실패가 스크리너 결과 저장을 막지 않게
         env:

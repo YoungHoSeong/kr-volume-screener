@@ -74,6 +74,20 @@
   .regime .rg-num { font-size: 12px; color: var(--sub); }
   .regime .rg-do { grid-column: 1 / -1; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink); line-height: 1.6; }
   .regimes { display: grid; grid-template-columns: 1fr; gap: 0; }
+  .pp-intro { margin-top: 0; }
+  .pp-seg { display: inline-flex; gap: 4px; padding: 4px; margin-top: 10px; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; }
+  .pp-seg button { border: 0; background: none; color: var(--sub); font: inherit; font-size: 13px; font-weight: 600; padding: 7px 14px; border-radius: 7px; cursor: pointer; }
+  .pp-seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
+  .pp-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+  .pp-lab { display: block; font-size: 12px; color: var(--sub); }
+  .pp-big { font-size: 26px; font-weight: 800; letter-spacing: -0.03em; }
+  .pp-ret { text-align: right; } .pp-ret b { display: block; font-size: 20px; font-weight: 800; } .pp-ret span { font-size: 13px; }
+  .pp-spark { width: 100%; height: 64px; margin-top: 12px; display: block; }
+  .pp-spark polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; } .pp-spark .up { stroke: var(--up); } .pp-spark .down { stroke: var(--down); }
+  .pp-spark .base { stroke: var(--line); stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
+  .pp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin-top: 12px; background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .pp-grid div { background: var(--card); padding: 10px 12px; } .pp-grid b { display: block; font-size: 16px; } .pp-grid span { font-size: 12px; color: var(--sub); }
+  .pp-dl { margin-top: 14px; border: 1px solid var(--line); background: var(--soft); color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; padding: 9px 14px; border-radius: 9px; cursor: pointer; }
   .regime .rg-tl, .regime .rg-big { grid-column: 1 / -1; margin-top: 10px; }
   .rg-cap { font-size: 12px; color: var(--sub); margin-bottom: 4px; }
   .rg-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 1px; background: var(--line); }
@@ -904,6 +918,8 @@ function render() {
     renderMorning(null, true);
     $("list").append(el("h2", "sect", "실전 추적 성과"));
     renderTracking();
+    $("list").append(el("h2", "sect", "가상 매매"));
+    renderPaper();
     $("foot").replaceChildren(el("div", null, "규칙 기반 참고치이며 투자 권유가 아닙니다."));
     return;
   }
@@ -1474,6 +1490,118 @@ function renderTracking() {
   }
   d.append(tb2); head.append(d);
   l.append(head);
+}
+
+function renderPaper() {
+  const pp = DATA.paper, l = $("list");
+  const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+  const W = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${Math.round(x).toLocaleString("ko-KR")}원`;
+  if (!pp || !pp["계좌"]) { l.append(el("div", "card empty", "가상 매매 기록이 아직 없습니다. 평일 18:30 스크리닝부터 매수 후보를 100만원 모의 계좌로 자동 매매해 기록합니다.")); return; }
+  const names = Object.keys(pp["계좌"]);
+  CUR.paper = names.includes(CUR.paper) ? CUR.paper : names[0];
+  const intro = el("div", "rr pp-intro", "매수 후보를 규칙대로 100만원 모의 계좌에서 사고팝니다. 수량은 계좌 위험 2%·국면별 비중 상한, 왕복 비용 0.3% 반영. '후보 전부'는 하락장에도 사는 비교용 계좌입니다.");
+  l.append(intro);
+  const seg = el("div", "pp-seg");
+  for (const n of names) {
+    const b = el("button", n === CUR.paper ? "on" : null, n);
+    b.onclick = () => { CUR.paper = n; render(); };
+    seg.append(b);
+  }
+  l.append(seg);
+  const a = pp["계좌"][CUR.paper];
+  const k = el("div", "card");
+  const top = el("div", "pp-top");
+  const tv = el("div"); tv.append(el("span", "pp-lab", "총자산")); tv.append(el("b", "pp-big", a["총자산"] != null ? `${a["총자산"].toLocaleString("ko-KR")}원` : "-"));
+  top.append(tv);
+  const rv = el("div", "pp-ret"); rv.append(el("b", sign(a["누적수익률"]), P(a["누적수익률"]))); rv.append(el("span", sign(a["손익금액"]), W(a["손익금액"])));
+  top.append(rv);
+  k.append(top);
+  k.append(el("div", "rr", `${a["시작일"] ? fmtD(a["시작일"]) : "-"} 시작 · 현금 ${num(a["현금"])}원 · 주식 ${num(a["주식평가"])}원 · 같은 기간 코스피 ${P(a["KOSPI_같은기간"])} · 코스닥 ${P(a["KOSDAQ_같은기간"])}`));
+  const cv = a["자산곡선"] ? Object.values(a["자산곡선"]) : [];
+  if (cv.length > 1) k.append(sparkline(cv, a["시작금액"]));
+  const c = a["청산"] || {};
+  const g = el("div", "pp-grid");
+  [["청산 매매", c["매매"] ?? 0], ["승률", c["승률"] == null ? "-" : Math.round(c["승률"] * 100) + "%"], ["평균 수익", P(c["평균수익률"])],
+   ["평균 R", c["평균R"] ?? "-"], ["손익비(PF)", c["PF"] ?? "-"], ["최대 낙폭", P(a["최대낙폭"])]]
+    .forEach(([lb, v]) => { const d = el("div"); d.append(el("b", null, String(v))); d.append(el("span", null, lb)); g.append(d); });
+  k.append(g);
+  // 보유·주문 대기
+  const act = a["보유"] || [];
+  k.append(el("h3", null, `보유·주문 대기 ${act.length}건`));
+  if (!act.length) k.append(el("div", "rr", "없음"));
+  else {
+    const tb = el("table", "rtab"); const hr = el("tr");
+    [["종목", ""], ["매수가·수량", "n"], ["현재가·평가", "n"], ["손절·목표", "n"]].forEach(([h, c2]) => hr.append(el("th", c2 || null, h))); tb.append(hr);
+    for (const r of act) {
+      const tr = el("tr");
+      const c1 = el("td"); c1.append(el("b", null, r["종목명"])); c1.append(el("small", null, `${r["상태"]}${r["주문방식"] && r["상태"] === "주문 대기" ? `(${r["주문방식"]} ${num(r["진입"])})` : ""} · ${r["전략명"]} · ${r["국면"] || ""}${r["체결일"] ? ` · ${fmtD(r["체결일"])} 매수 · ${r["보유일"] ?? 0}일째` : ""}`)); tr.append(c1);
+      tr.append(el("td", "n", r["체결가"] ? `${num(r["체결가"])}\n${r["수량"]}주` : "-"));
+      tr.append(el("td", `n ${sign(r["수익률"])}`, r["평가가"] ? `${num(r["평가가"])}\n${P(r["수익률"])} ${W(r["손익금액"])}` : "-"));
+      tr.append(el("td", "n", `${num(r["현재손절"] ?? r["손절"])}\n${r["청산방식"] === "추적 손절" ? "추적" : num(r["목표"])}`));
+      tb.append(tr);
+    }
+    const w = el("div", "btwrap"); w.append(tb); k.append(w);
+  }
+  // 통계
+  const groups = ["전략별", "국면별", "청산사유별", "진입방식별", "고수조건별", "주도주별", "시장별", "월별"].filter((x) => a[x] && Object.keys(a[x]).length);
+  if (groups.length) {
+    const d = el("details", "rules"); d.append(el("summary", null, "통계 (청산된 매매 기준)"));
+    for (const gname of groups) {
+      d.append(el("h3", null, gname.replace("별", "")));
+      const tb = el("table", "bt"); const hr = el("tr");
+      ["구분", "매매", "승률", "평균", "평균 이익", "평균 손실", "손익금액", "평균R", "보유일"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+      for (const [nm, b] of Object.entries(a[gname])) {
+        const tr = el("tr");
+        [gname === "월별" ? `${nm.slice(0, 4)}.${nm.slice(4)}` : nm, b["매매"], b["승률"] == null ? "-" : Math.round(b["승률"] * 100) + "%", P(b["평균수익률"]), P(b["평균이익"]), P(b["평균손실"]), W(b["손익금액"]), b["평균R"] ?? "-", b["평균보유일"] ?? "-"]
+          .forEach((x, i) => tr.append(el("td", i === 3 ? sign(b["평균수익률"]) : i === 6 ? sign(b["손익금액"]) : null, String(x))));
+        tb.append(tr);
+      }
+      const w = el("div", "btwrap"); w.append(tb); d.append(w);
+    }
+    k.append(d);
+  }
+  const sk = a["건너뜀_사유"];
+  if (sk && Object.keys(sk).length) k.append(el("div", "rr", "사지 않은 주문: " + Object.entries(sk).map(([x, y]) => `${x} ${y}건`).join(" · ")));
+  // 최근 기록
+  const rec = a["최근기록"] || [];
+  if (rec.length) {
+    const d = el("details", "rules"); d.append(el("summary", null, `최근 기록 ${rec.length}건`));
+    const tb = el("table", "rtab"); const hr = el("tr");
+    [["신호일·종목", ""], ["매수→매도", "n"], ["결과", ""], ["손익", "n"]].forEach(([h, c2]) => hr.append(el("th", c2 || null, h))); tb.append(hr);
+    for (const r of rec) {
+      const tr = el("tr");
+      const c1 = el("td"); c1.append(el("b", null, r["종목명"])); c1.append(el("small", null, `${fmtD(r["신호일"])} · ${r["전략명"]} · ${r["국면"] || ""}`)); tr.append(c1);
+      tr.append(el("td", "n", r["체결가"] ? `${num(r["체결가"])}\n${num(r["청산가"])}` : "-"));
+      tr.append(el("td", null, r["상태"] === "청산" ? `${r["청산사유"]}\n${r["보유일"]}일 보유` : `${r["상태"]}\n${r["사유"] || ""}`));
+      tr.append(el("td", `n ${sign(r["수익률"])}`, r["수익률"] == null ? "-" : `${P(r["수익률"])}\n${W(r["손익금액"])}`));
+      tb.append(tr);
+    }
+    const w = el("div", "btwrap"); w.append(tb); d.append(w); k.append(d);
+  }
+  if (pp["장부"]?.length) {
+    const b = el("button", "pp-dl", `전체 장부 CSV 내려받기 (${pp["장부"].length}행)`);
+    b.onclick = () => {
+      const rows = pp["장부"], cols = Object.keys(rows[0]);
+      const esc = (v) => v == null ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v);
+      const csv = "﻿" + [cols.join(","), ...rows.map((r) => cols.map((c3) => esc(r[c3])).join(","))].join("\n");
+      const u = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      const x = document.createElement("a"); x.href = u; x.download = `가상매매_장부_${pp["갱신"]?.slice(0, 10) || ""}.csv`; x.click(); URL.revokeObjectURL(u);
+    };
+    k.append(b);
+  }
+  if (pp["갱신"]) k.append(el("div", "rr", `갱신 ${pp["갱신"]} · 규칙 기반 모의 매매이며 실제 체결과 다를 수 있습니다.`));
+  l.append(k);
+}
+
+function sparkline(vals, base) {
+  const w = 600, h = 64, mn = Math.min(...vals, base), mx = Math.max(...vals, base), sp = mx - mn || 1;
+  const x = (i) => (i / (vals.length - 1)) * w, y = (v) => h - 4 - ((v - mn) / sp) * (h - 8);
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.setAttribute("preserveAspectRatio", "none"); svg.classList.add("pp-spark");
+  const bl = document.createElementNS(ns, "line"); bl.setAttribute("x1", 0); bl.setAttribute("x2", w); bl.setAttribute("y1", y(base)); bl.setAttribute("y2", y(base)); bl.setAttribute("class", "base"); svg.append(bl);
+  const pl = document.createElementNS(ns, "polyline"); pl.setAttribute("points", vals.map((v, i) => `${x(i)},${y(v)}`).join(" "));
+  pl.setAttribute("class", vals.at(-1) >= base ? "up" : "down"); svg.append(pl);
+  return svg;
 }
 
 function renderPortfolioCompare(l, bt) {
