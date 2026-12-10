@@ -46,7 +46,7 @@
   .warn { background: var(--warn-bg); color: var(--warn); border-radius: 10px; padding: 10px 14px; font-size: 13px; margin: 12px 0 0; }
 
   /* 세그먼트 · 탭 */
-  .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 12px; background: var(--bar); margin: 16px 0 0; }
+  .seg { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 4px; padding: 4px; border-radius: 12px; background: var(--bar); margin: 16px 0 0; }
   .seg button { font: inherit; font-size: 15px; font-weight: 600; border: 0; border-radius: 9px; padding: 10px 6px;
     background: transparent; color: var(--sub); cursor: pointer; min-height: 44px; }
   .seg button[aria-selected="true"] { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
@@ -75,6 +75,8 @@
   .regime .rg-do { grid-column: 1 / -1; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink); line-height: 1.6; }
   .regimes { display: grid; grid-template-columns: 1fr; gap: 0; }
   .pp-intro { margin-top: 0; }
+  .sect-n { font-size: 14px; color: var(--sub); font-weight: 600; }
+  .pl-card { padding-top: 6px; } .pl-card .btwrap, .pl-card .rtab { margin-top: 0; } .pl-card .rtab tr:first-child th { border-top: 0; }
   .wgrp { margin-top: 20px; } .wgrp > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 17px; }
   .wgrp > summary::-webkit-details-marker { display: none; }
   .wgrp > summary::after { content: "접기"; margin-left: auto; font-size: 12px; color: var(--sub); }
@@ -950,7 +952,7 @@ function renderTabs(day) {
 }
 
 function sync() {
-  const q = new URLSearchParams(CUR.view === "today" ? { v: "today" } : { v: "screen", d: CUR.date, s: CUR.strat });
+  const q = new URLSearchParams(CUR.view === "screen" ? { v: "screen", d: CUR.date, s: CUR.strat } : { v: CUR.view });
   history.replaceState(null, "", `?${q}`);
 }
 
@@ -958,7 +960,7 @@ function renderSeg() {
   const sg = $("seg"); sg.replaceChildren();
   const hs = DATA.morning?.["보유"] || [];
   const al = hs.filter((h) => ["stop", "near_stop", "target"].includes(h["상태"])).length;
-  for (const [v, label] of [["today", `내 계좌·아침${al ? ` ⚠${al}` : ""}`], ["screen", "스크리닝 결과"]]) {
+  for (const [v, label] of [["today", `내 계좌·아침${al ? ` ⚠${al}` : ""}`], ["screen", "스크리닝 결과"], ["paper", "가상 매매"]]) {
     const b = el("button", null, label); b.type = "button"; b.setAttribute("role", "tab");
     b.setAttribute("aria-selected", String(CUR.view === v));
     b.addEventListener("click", () => { CUR.view = v; sync(); render(); window.scrollTo(0, 0); });
@@ -977,12 +979,20 @@ function render() {
   const day = DATA.days.find((d) => d.date === CUR.date);
   renderSeg();
   { // 시장 국면은 화면 전환과 상관없이 탭 위 같은 자리에 둔다 (스크리닝 결과는 선택한 날짜 기준)
-    const dr = CUR.view === "today" ? null : day?.meta?.["국면"];
+    const dr = CUR.view === "screen" ? day?.meta?.["국면"] : null;
     const use = dr && Object.keys(dr).length ? dr : latestRegime();
     $("regime").replaceChildren(regimeBanner({ meta: { "국면": use } }));
   }
-  const today = CUR.view === "today";
+  const today = CUR.view !== "screen";
   for (const id of ["date", "nexthint", "tabs", "exclh", "excl"]) $(id)?.classList.toggle("hidden", today);
+  if (CUR.view === "paper") {
+    $("warn").replaceChildren();
+    $("desc").textContent = "매일 나오는 매수 후보를 다음 날부터 규칙대로 사고팔아 쌓은 기록입니다. 후보가 바뀌어도 산 종목은 팔 때까지 여기 남습니다.";
+    $("stats").replaceChildren(); $("list").replaceChildren();
+    renderPaper(true);
+    $("foot").replaceChildren(el("div", null, "규칙 기반 모의 매매이며 실제 체결과 다를 수 있습니다. 투자 권유가 아닙니다."));
+    return;
+  }
   if (today) {
     $("warn").replaceChildren();
     $("desc").textContent = "날짜 선택과 상관없이 최신 기준입니다. 규칙 기반 참고치이며 투자 권유가 아닙니다.";
@@ -998,8 +1008,19 @@ function render() {
     renderMorning(null, true);
     $("list").append(el("h2", "sect", "실전 추적 성과"));
     renderTracking();
-    $("list").append(el("h2", "sect", "가상 매매"));
-    renderPaper();
+    { // 가상 매매 요약 (자세한 목록은 '가상 매매' 화면)
+      const a = DATA.paper?.["계좌"]?.["규칙대로"];
+      $("list").append(el("h2", "sect", "가상 매매"));
+      const k = el("div", "card");
+      if (!a) k.append(el("div", "rr", "평일 18:30 스크리닝부터 매수 후보를 모의 계좌로 매매해 기록합니다."));
+      else {
+        const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+        const hold = (a["보유"] || []).filter((r) => r["상태"] === "보유").length, wait = (a["보유"] || []).filter((r) => r["상태"] === "주문 대기").length;
+        k.append(el("div", "rr", `규칙대로 계좌 ${num(a["총자산"])}원 (${P(a["누적수익률"])}) · 보유 ${hold} · 주문 대기 ${wait} · 청산 ${a["청산"]?.["매매"] ?? 0}건`));
+      }
+      const b = el("button", "pp-dl", "가상 매매 목록 보기"); b.onclick = () => { CUR.view = "paper"; sync(); render(); window.scrollTo(0, 0); };
+      k.append(b); $("list").append(k);
+    }
     $("foot").replaceChildren(el("div", null, "규칙 기반 참고치이며 투자 권유가 아닙니다."));
     return;
   }
@@ -1595,7 +1616,7 @@ function renderTracking() {
   l.append(head);
 }
 
-function renderPaper() {
+function renderPaper(full = false) {
   const pp = DATA.paper, l = $("list");
   const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
   const W = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${Math.round(x).toLocaleString("ko-KR")}원`;
@@ -1604,7 +1625,7 @@ function renderPaper() {
   const a0 = Object.values(pp["계좌"])[0]?.["시작금액"];
   CUR.paper = names.includes(CUR.paper) ? CUR.paper : names[0];
   const intro = el("div", "rr pp-intro", `매수 후보를 규칙대로 ${a0 ? Math.round(a0 / 1e4).toLocaleString("ko-KR") + "만원" : "1천만원"} 모의 계좌에서 사고팝니다. 수량은 계좌 위험 2%·국면별 비중 상한, 왕복 비용 0.3% 반영. '후보 전부'는 하락장에도 사는 비교용 계좌입니다.`);
-  l.append(intro);
+  if (!full) l.append(intro);
   const seg = el("div", "pp-seg");
   for (const n of names) {
     const b = el("button", n === CUR.paper ? "on" : null, n);
@@ -1631,6 +1652,11 @@ function renderPaper() {
   k.append(g);
   // 보유·주문 대기
   const act = a["보유"] || [];
+  if (full) {
+    l.append(k);
+    paperLists(l, a, (pp["장부"] || []).filter((r) => r["계좌"] === CUR.paper));
+    return;
+  }
   k.append(el("h3", null, `보유·주문 대기 ${act.length}건`));
   if (!act.length) k.append(el("div", "rr", "없음"));
   else {
@@ -1695,6 +1721,85 @@ function renderPaper() {
   }
   if (pp["갱신"]) k.append(el("div", "rr", `갱신 ${pp["갱신"]} · 규칙 기반 모의 매매이며 실제 체결과 다를 수 있습니다.`));
   l.append(k);
+}
+
+function paperLists(l, a, led) {
+  const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+  const W = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${Math.round(x).toLocaleString("ko-KR")}원`;
+  const D = (x) => x ? fmtD(String(x)) : "-";
+  const rows = led.length ? led : [...(a["보유"] || []), ...(a["최근기록"] || [])];
+  const sect = (title, n, desc) => { const h = el("h2", "sect", `${title} `); h.append(el("span", "sect-n", String(n))); l.append(h); if (desc) l.append(el("div", "rr", desc)); };
+  const table = (heads, items, fill) => {
+    const tb = el("table", "rtab"); const hr = el("tr");
+    heads.forEach(([h, c]) => hr.append(el("th", c || null, h))); tb.append(hr);
+    for (const r of items) { const tr = el("tr"); fill(tr, r); tb.append(tr); }
+    const k = el("div", "card pl-card"); const w = el("div", "btwrap"); w.append(tb); k.append(w); return k;
+  };
+  const nameCell = (r, sub) => { const c = el("td"); c.append(el("b", null, r["종목명"] || r["종목코드"])); c.append(el("small", null, sub)); return c; };
+  // 보유 중
+  const hold = rows.filter((r) => r["상태"] === "보유").sort((x, y) => String(y["체결일"]).localeCompare(String(x["체결일"])));
+  sect("보유 중", hold.length, hold.length ? null : "보유 중인 종목이 없습니다.");
+  if (hold.length) l.append(table([["종목"], ["매수", "n"], ["평가", "n"], ["손절·목표", "n"]], hold, (tr, r) => {
+    tr.append(nameCell(r, `${D(r["체결일"])} 매수 · ${r["보유일"] ?? 0}일째 · ${r["전략명"]} · ${r["국면"] || ""}`));
+    tr.append(el("td", "n", `${num(r["체결가"])}\n${r["수량"]}주`));
+    tr.append(el("td", `n ${sign(r["수익률"])}`, `${num(r["평가가"])}\n${P(r["수익률"])}\n${W(r["손익금액"])}`));
+    tr.append(el("td", "n", `${num(r["현재손절"] ?? r["손절"])}\n${r["청산방식"] === "추적 손절" ? "추적" : num(r["목표"])}`));
+  }));
+  // 주문 대기
+  const wait = rows.filter((r) => r["상태"] === "주문 대기");
+  sect("주문 대기", wait.length, wait.length ? "다음 거래일 시가, 또는 진입가 지정가(최대 10거래일)로 체결을 기다리는 주문" : "대기 중인 주문이 없습니다.");
+  if (wait.length) l.append(table([["종목"], ["주문", "n"], ["손절·목표", "n"]], wait, (tr, r) => {
+    tr.append(nameCell(r, `${D(r["신호일"])} 신호 · ${r["전략명"]} · ${r["국면"] || ""}`));
+    tr.append(el("td", "n", `${r["주문방식"] || ""}\n${num(r["진입"])}`));
+    tr.append(el("td", "n", `${num(r["손절"])}\n${num(r["목표"])}`));
+  }));
+  // 청산 기록
+  const done = rows.filter((r) => r["상태"] === "청산").sort((x, y) => String(y["청산일"]).localeCompare(String(x["청산일"])));
+  const sum = done.reduce((s2, r) => s2 + (r["손익금액"] || 0), 0);
+  sect("청산 기록", done.length, done.length ? `실현 손익 합계 ${W(sum)}` : "아직 청산된 매매가 없습니다.");
+  if (done.length) l.append(table([["종목"], ["매수→매도", "n"], ["손익", "n"]], done, (tr, r) => {
+    tr.append(nameCell(r, `${r["청산사유"] || ""} · ${D(r["체결일"])}→${D(r["청산일"])} · ${r["보유일"] ?? "-"}일 · ${r["전략명"]}`));
+    tr.append(el("td", "n", `${num(r["체결가"])}\n${num(r["청산가"])}`));
+    tr.append(el("td", `n ${sign(r["수익률"])}`, `${P(r["수익률"])}\n${W(r["손익금액"])}`));
+  }));
+  // 통계
+  const groups = ["전략별", "국면별", "청산사유별", "진입방식별", "고수조건별", "주도주별", "시장별", "월별"].filter((x) => a[x] && Object.keys(a[x]).length);
+  if (groups.length) {
+    const d = el("details", "card rules"); d.append(el("summary", null, "통계 (청산된 매매 기준)"));
+    for (const gname of groups) {
+      d.append(el("h3", null, gname.replace("별", "")));
+      const tb = el("table", "bt"); const hr = el("tr");
+      ["구분", "매매", "승률", "평균", "손익금액", "평균R", "보유일"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+      for (const [nm, b] of Object.entries(a[gname])) {
+        const tr = el("tr");
+        [gname === "월별" ? `${nm.slice(0, 4)}.${nm.slice(4)}` : nm, b["매매"], b["승률"] == null ? "-" : Math.round(b["승률"] * 100) + "%", P(b["평균수익률"]), W(b["손익금액"]), b["평균R"] ?? "-", b["평균보유일"] ?? "-"]
+          .forEach((x, i) => tr.append(el("td", i === 3 ? sign(b["평균수익률"]) : i === 4 ? sign(b["손익금액"]) : null, String(x))));
+        tb.append(tr);
+      }
+      const w = el("div", "btwrap"); w.append(tb); d.append(w);
+    }
+    l.append(d);
+  }
+  // 사지 않은 주문
+  const skip = rows.filter((r) => ["건너뜀", "미체결", "취소"].includes(r["상태"])).sort((x, y) => String(y["신호일"]).localeCompare(String(x["신호일"])));
+  if (skip.length) {
+    const d = el("details", "card rules"); d.append(el("summary", null, `사지 않은 주문 ${skip.length}건`));
+    const tb = el("table", "rtab");
+    for (const r of skip) { const tr = el("tr"); tr.append(nameCell(r, `${D(r["신호일"])} · ${r["전략명"]}`)); tr.append(el("td", null, `${r["상태"]}\n${r["사유"] || ""}`)); tb.append(tr); }
+    const w = el("div", "btwrap"); w.append(tb); d.append(w); l.append(d);
+  }
+  if (DATA.paper?.["장부"]?.length) {
+    const b = el("button", "pp-dl", `전체 장부 CSV 내려받기 (${DATA.paper["장부"].length}행)`);
+    b.onclick = () => {
+      const rs = DATA.paper["장부"], cols = Object.keys(rs[0]);
+      const esc = (v) => v == null ? "" : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : String(v);
+      const csv = "﻿" + [cols.join(","), ...rs.map((r) => cols.map((c3) => esc(r[c3])).join(","))].join("\n");
+      const u = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      const x = document.createElement("a"); x.href = u; x.download = `가상매매_장부_${DATA.paper["갱신"]?.slice(0, 10) || ""}.csv`; x.click(); URL.revokeObjectURL(u);
+    };
+    l.append(b);
+  }
+  if (DATA.paper?.["갱신"]) l.append(el("div", "rr", `갱신 ${DATA.paper["갱신"]}`));
 }
 
 function sparkline(vals, base) {
@@ -1935,7 +2040,7 @@ function start(d) {
   const want = q.get("d");
   CUR.date = d.days.some((x) => x.date === want) ? want : d.days[0]?.date;
   CUR.strat = TABS.some((x) => x.key === q.get("s")) ? q.get("s") : "buy";
-  CUR.view = q.get("v") === "screen" || (q.get("s") && !q.get("v")) ? "screen" : (d.morning ? "today" : "screen");
+  CUR.view = q.get("v") === "paper" ? "paper" : q.get("v") === "screen" || (q.get("s") && !q.get("v")) ? "screen" : (d.morning ? "today" : "screen");
   if (!CUR.date) { $("list").append(el("div", "card empty", "아직 결과가 없습니다.")); return; }
   sel.value = CUR.date;
   const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10).replace(/-/g, "");
