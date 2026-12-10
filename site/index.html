@@ -686,13 +686,15 @@ function sizing(entry, stop, o = {}) {
   h.append(el("span", null, `시드 ${man(A)} · 손절 시 최대 손실 ${won(q * perShare)} (${(q * perShare / A * 100).toFixed(1)}%)${byCap < byRisk ? ` · ${o.rg || ""} 비중 상한 ${Math.round(slot * 100)}%` : ""}`));
   box.append(h);
   // 나눌 몫이 너무 작으면(추가분 2주 미만 또는 20만원 미만) 분할은 의미가 없어 한 번에 사고판다
-  const splitOk = q - Math.floor(q * 0.6) >= 2 && (q - Math.floor(q * 0.6)) * entry >= SPLIT_MIN;
-  const q1 = splitOk ? Math.floor(q * 0.6) : q, q2 = q - q1, add = Math.round(entry * 1.03);
+  const q1s = Math.round(q * 0.6);                       // 60%를 반올림한 주식 수 (1주 단위라 실제 비율은 표시값을 따름)
+  const splitOk = q - q1s >= 2 && (q - q1s) * entry >= SPLIT_MIN;
+  const q1 = splitOk ? q1s : q, q2 = q - q1, add = Math.round(entry * 1.03);
+  const pc = (n) => `${Math.round(n / q * 100)}%`;
   const half = splitOk ? Math.floor(q / 2) : q, rest = q - half, trail = o.rg === "상승장" || !o.t2;
   const rows = [
-    ["매수 ①", `${num(entry)}원 (진입 자리)`, `${q1.toLocaleString()}주`, splitOk ? "처음 60%" : "한 번에 매수"],
-    q2 > 0 ? ["매수 ②", `종가 ${num(add)}원 이상`, `${q2.toLocaleString()}주`, "오른 걸 확인하고 추가, 손절을 매수 ① 가격(본전)으로 올림. 내려가면 추가하지 않음"] : null,
-    o.t1 ? ["매도 ①", `${num(o.t1)}원 (1차 저항)`, `${half.toLocaleString()}주`, splitOk ? "절반 익절, 남은 물량 손절을 본전으로" : (o.rg === "상승장" ? "상승장이면 목표 없이 추적 손절로 보유해도 됨" : "한 번에 익절")] : null,
+    ["매수 ①", `${num(entry)}원 (진입 자리)`, `${q1.toLocaleString()}주`, splitOk ? `처음 ${pc(q1)} (전체 ${q}주 중 ${q1}주)` : "한 번에 매수"],
+    q2 > 0 ? ["매수 ②", `종가 ${num(add)}원 이상`, `${q2.toLocaleString()}주`, `나머지 ${pc(q2)}. 오른 걸 확인하고 추가, 손절을 매수 ① 가격(본전)으로 올림. 내려가면 추가하지 않음`] : null,
+    o.t1 ? ["매도 ①", `${num(o.t1)}원 (1차 저항)`, `${half.toLocaleString()}주`, splitOk ? `절반(${pc(half)}) 익절, 남은 물량 손절을 본전으로` : (o.rg === "상승장" ? "상승장이면 목표 없이 추적 손절로 보유해도 됨" : "한 번에 익절")] : null,
     o.t1 && rest > 0 ? ["매도 ②", trail ? "추적 손절" : `${num(o.t2)}원 (2차 저항)`, `${rest.toLocaleString()}주`, trail ? "보유 중 최고가 − 3×ATR 아래로 내려오면 정리" : "또는 본전 손절"] : null,
   ].filter(Boolean);
   const tb = el("table", "plan-t");
