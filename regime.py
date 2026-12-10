@@ -54,19 +54,66 @@ PLAYBOOK_TEXT = {
 }
 
 
+def big_trend(c: pd.Series) -> dict | None:
+    """큰 흐름 (와인스타인 단계·200일선 규칙): 200일선 위치와 기울기(20거래일 전 대비)
+    - 장기 상승: 종가 > 200일선, 200일선 상승
+    - 장기 하락: 종가 < 200일선, 200일선 하락
+    - 전환 구간: 둘이 엇갈림 (바닥 다지기 또는 고점 꺾임)"""
+    c = c.astype(float)
+    if len(c) < 220:
+        return None
+    ma200 = c.rolling(200).mean()
+    now, m, m20 = c.iloc[-1], ma200.iloc[-1], ma200.iloc[-21]
+    rising = m > m20
+    if now > m and rising:
+        lab, why = "장기 상승", "지수가 200일선 위, 200일선도 오르는 중"
+    elif now < m and not rising:
+        lab, why = "장기 하락", "지수가 200일선 아래, 200일선도 내리는 중"
+    elif now > m:
+        lab, why = "전환 구간", "지수는 200일선 위로 올라섰지만 200일선은 아직 내리는 중 (바닥 다지기 가능성)"
+    else:
+        lab, why = "전환 구간", "200일선은 아직 오르지만 지수가 그 아래로 내려옴 (고점 꺾임 가능성)"
+    hi52 = c.tail(250).max()
+    return {"큰흐름": lab, "근거": why, "MA200": round(float(m), 2),
+            "MA200_기울기": "상승" if rising else "하락",
+            "52주고점": round(float(hi52), 2), "52주고점대비": round(float(now / hi52 - 1) * 100, 1)}
+
+
 def regime_now(ib: pd.DataFrame) -> dict | None:
-    """가장 최근 날짜의 국면과 근거 수치"""
+    """가장 최근 날짜의 국면과 근거 수치 + 국면 지속일, 최근 6개월 흐름, 큰 흐름(200일선)"""
     lab = market_regime(ib)
     if not lab:
         return None
-    d = max(lab)
+    days = sorted(lab)
+    d = days[-1]
     c = ib["종가"].astype(float)
     ts = pd.Timestamp(d)
     k = c.index.get_loc(ts)
     seg = c.iloc[:k + 1]
-    return {"날짜": d, "국면": lab[d], "종가": round(float(seg.iloc[-1]), 2),
-            "MA20": round(float(seg.tail(20).mean()), 2), "MA60": round(float(seg.tail(60).mean()), 2),
-            "ADX": _adx(ib.iloc[:k + 1]), "대응": PLAYBOOK_TEXT[lab[d]]}
+    # 같은 국면이 며칠째인지
+    n = 0
+    for x in reversed(days):
+        if lab[x] != lab[d]:
+            break
+        n += 1
+    since = days[-n]
+    # 최근 120거래일 국면 구간 (짧은 깜빡임도 그대로 보여 준다)
+    segs = []
+    for x in days[-120:]:
+        if segs and segs[-1]["국면"] == lab[x]:
+            segs[-1]["끝"], segs[-1]["일수"] = x, segs[-1]["일수"] + 1
+        else:
+            segs.append({"국면": lab[x], "시작": x, "끝": x, "일수": 1})
+    recent = days[-120:]
+    dist = {g: sum(1 for x in recent if lab[x] == g) for g in ("상승장", "횡보장", "하락장")}
+    out = {"날짜": d, "국면": lab[d], "종가": round(float(seg.iloc[-1]), 2),
+           "MA20": round(float(seg.tail(20).mean()), 2), "MA60": round(float(seg.tail(60).mean()), 2),
+           "ADX": _adx(ib.iloc[:k + 1]), "대응": PLAYBOOK_TEXT[lab[d]],
+           "지속일": n, "시작일": since, "최근흐름": segs, "최근분포": dist}
+    bt = big_trend(seg)
+    if bt:
+        out.update(bt)
+    return out
 
 
 def _adx(ib: pd.DataFrame) -> float | None:

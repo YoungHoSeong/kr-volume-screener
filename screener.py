@@ -1224,7 +1224,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     regimes = {}
     try:
         import regime as RG
-        st_i = (base - timedelta(days=200)).strftime("%Y%m%d")
+        st_i = (base - timedelta(days=520)).strftime("%Y%m%d")  # 200일선+기울기, 최근 120거래일 흐름
         for mkt, code in (("KOSPI", "1001"), ("KOSDAQ", "2001")):
             rn = RG.regime_now(md.index_ohlcv(st_i, d, code))
             if rn:

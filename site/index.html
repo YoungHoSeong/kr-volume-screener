@@ -74,6 +74,13 @@
   .regime .rg-num { font-size: 12px; color: var(--sub); }
   .regime .rg-do { grid-column: 1 / -1; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink); line-height: 1.6; }
   .regimes { display: grid; grid-template-columns: 1fr; gap: 0; }
+  .regime .rg-tl, .regime .rg-big { grid-column: 1 / -1; margin-top: 10px; }
+  .rg-cap { font-size: 12px; color: var(--sub); margin-bottom: 4px; }
+  .rg-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 1px; background: var(--line); }
+  .rg-bar span { min-width: 2px; } .rg-bar .up { background: var(--up); } .rg-bar .down { background: var(--down); } .rg-bar .flat { background: var(--faint); }
+  .rg-ends { display: flex; justify-content: space-between; font-size: 11px; color: var(--faint); margin: 2px 0 4px; }
+  .rg-big { font-size: 12px; color: var(--sub); line-height: 1.6; display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+  .rg-chip { font-weight: 700; font-size: 13px; white-space: nowrap; } .rg-chip.up { color: var(--up); } .rg-chip.down { color: var(--down); } .rg-chip.flat { color: var(--ink); }
   @media (min-width: 640px) { .regimes { grid-template-columns: 1fr 1fr; gap: 10px; } }
 
   /* 카드 */
@@ -665,12 +672,39 @@ function regimeBanner(day) {
   const rg = day?.meta?.["국면"];
   const box = el("div", "regimes");
   if (!rg || !Object.keys(rg).length) { box.append(el("div", "warn", "이 날짜에는 시장 국면 정보가 없습니다.")); return box; }
+  const fmtD = (x) => x ? `${+x.slice(4, 6)}/${+x.slice(6, 8)}` : "";
   for (const [mkt, r] of Object.entries(rg)) {
     const cls = r["국면"] === "상승장" ? "up" : r["국면"] === "하락장" ? "down" : "flat";
     const d = el("div", `regime ${cls}`);
     d.append(el("div", "rg-name", r["국면"]));
-    d.append(el("div", "rg-mkt", mkt === "KOSPI" ? "코스피" : mkt === "KOSDAQ" ? "코스닥" : mkt));
+    d.append(el("div", "rg-mkt", (mkt === "KOSPI" ? "코스피" : mkt === "KOSDAQ" ? "코스닥" : mkt) + (r["지속일"] ? ` · ${r["지속일"]}거래일째 (${fmtD(r["시작일"])}부터)` : "")));
     d.append(el("div", "rg-num", `지수 ${Number(r["종가"]).toLocaleString()} · 20일선 ${Math.round(r["MA20"]).toLocaleString()} · 60일선 ${Math.round(r["MA60"]).toLocaleString()} · ADX ${r["ADX"] ?? "-"}`));
+    if (r["최근흐름"]?.length) {
+      const total = r["최근흐름"].reduce((a, b) => a + b["일수"], 0);
+      const w = el("div", "rg-tl");
+      w.append(el("div", "rg-cap", `최근 ${total}거래일 국면`));
+      const bar = el("div", "rg-bar");
+      for (const g of r["최근흐름"]) {
+        const sgm = el("span", g["국면"] === "상승장" ? "up" : g["국면"] === "하락장" ? "down" : "flat");
+        sgm.style.flexGrow = g["일수"];
+        sgm.title = `${g["국면"]} ${fmtD(g["시작"])}~${fmtD(g["끝"])} (${g["일수"]}일)`;
+        bar.append(sgm);
+      }
+      w.append(bar);
+      const ends = el("div", "rg-ends");
+      ends.append(el("span", null, fmtD(r["최근흐름"][0]["시작"])), el("span", null, fmtD(r["최근흐름"].at(-1)["끝"])));
+      w.append(ends);
+      const ds = r["최근분포"];
+      if (ds) w.append(el("div", "rg-cap", `상승장 ${ds["상승장"]}일 · 횡보장 ${ds["횡보장"]}일 · 하락장 ${ds["하락장"]}일`));
+      d.append(w);
+    }
+    if (r["큰흐름"]) {
+      const bc = r["큰흐름"] === "장기 상승" ? "up" : r["큰흐름"] === "장기 하락" ? "down" : "flat";
+      const bt = el("div", "rg-big");
+      bt.append(el("span", `rg-chip ${bc}`, `큰 흐름: ${r["큰흐름"]}`));
+      bt.append(el("span", null, `${r["근거"]} · 200일선 ${Math.round(r["MA200"]).toLocaleString()} · 52주 고점 ${Math.round(r["52주고점"]).toLocaleString()}에서 ${Math.abs(r["52주고점대비"])}% 하락`));
+      d.append(bt);
+    }
     d.append(el("div", "rg-do", r["대응"]));
     box.append(d);
   }
@@ -851,7 +885,12 @@ function render() {
   for (const id of ["date", "nexthint", "tabs", "exclh", "excl"]) $(id)?.classList.toggle("hidden", today);
   if (today) {
     $("warn").replaceChildren();
-    if (DATA.morning?.["국면"]) $("warn").append(regimeBanner({ meta: { "국면": DATA.morning["국면"] } }));
+    { // 아침 데이터에 국면이 없으면 가장 최근 스크리닝 날짜의 국면을 쓴다
+      const mr = DATA.morning?.["국면"];
+      const latest = [...DATA.days].sort((a, b) => b.date.localeCompare(a.date)).find((x) => x.meta?.["국면"] && Object.keys(x.meta["국면"]).length);
+      const use = mr && Object.keys(mr).length && (!latest || Object.values(mr)[0]?.["지속일"] || !Object.values(latest.meta["국면"])[0]?.["지속일"]) ? mr : latest?.meta?.["국면"];
+      $("warn").append(regimeBanner({ meta: { "국면": use } }));
+    }
     $("desc").textContent = "날짜 선택과 상관없이 최신 기준입니다. 규칙 기반 참고치이며 투자 권유가 아닙니다.";
     const s = $("stats"); s.replaceChildren();
     const hs = DATA.morning?.["보유"] || [], near = DATA.morning?.["진입참고_근처"] || [];
