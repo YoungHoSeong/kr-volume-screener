@@ -874,7 +874,10 @@ def main():
         raise SystemExit("KRX_ID / KRX_PW 환경변수를 설정하세요.")
     cfg = S.Config()
     md = S.MarketData(0.15)
-    end = a.end or md.nearest_business_day(datetime.now().strftime("%Y%m%d"))
+    now = datetime.now()
+    # 장 마감(15:30) 전이면 오늘은 아직 확정 데이터가 아니므로 전 영업일까지
+    ref_day = now if now.hour * 60 + now.minute >= 15 * 60 + 40 else now - timedelta(days=1)
+    end = a.end or md.nearest_business_day(ref_day.strftime("%Y%m%d"))
     run(end, a.days, Path(a.out), md, cfg)
 
 
