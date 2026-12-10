@@ -138,7 +138,11 @@ def main():
         backtest["포트폴리오_거래"] = json.loads(trd.sort_values("매수일", ascending=False).to_json(orient="records", force_ascii=False))
     if backtest:
         backtest["판정"], backtest["월별양수비율"], backtest["통과"] = verdicts(RESULTS / "backtest" / "signals.csv", backtest)
-    gh_token = os.getenv("DASHBOARD_GH_TOKEN") or None   # vault.py site 단계에서 통째로 암호화됨
+    gh_token = os.getenv("DASHBOARD_GH_TOKEN") or None
+    try:
+        my_seed = int(str(os.getenv("MY_SEED") or "").replace(",", "")) or None   # 내 시드 (Actions 변수 SEED)
+    except ValueError:
+        my_seed = None   # vault.py site 단계에서 통째로 암호화됨
     tickers = load_tickers()
     tp = RESULTS / "tracking" / "summary.json"
     tracking = json.loads(tp.read_text(encoding="utf-8")) if tp.exists() else None
@@ -152,7 +156,7 @@ def main():
     mp = RESULTS / "morning" / "latest.json"
     morning = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
     (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "morning": morning, "tracking": tracking, "paper": paper,
-                                                "gh_token": gh_token, "tickers": tickers,
+                                                "gh_token": gh_token, "tickers": tickers, "my_seed": my_seed,
                                                 "매수패턴": list(RG.BUY_PATTERNS), "국면대응": RG.PLAYBOOK_TEXT},
                                                ensure_ascii=False), encoding="utf-8")
     print(f"site/data.json: {len(days)}일 · 종목 목록 {len(tickers)}개")

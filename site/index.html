@@ -301,9 +301,10 @@
   <header>
     <div>
       <h1>초기 수급 스크리너</h1>
-      <div class="sub"><span id="gen"></span> · <button type="button" class="logout" id="logout">로그아웃</button></div>
+      <div class="sub"><span id="gen"></span> · <button type="button" class="logout" id="setbtn">내 설정</button> · <button type="button" class="logout" id="logout">로그아웃</button></div>
     </div>
   </header>
+  <div id="settings" class="card hidden"></div>
   <div id="regime"></div>
   <div class="seg" id="seg" role="tablist"></div>
   <select id="date" aria-label="기준일" style="margin-top:12px"></select>
@@ -677,22 +678,31 @@ function renderLeadersThemes(l, day) {
 }
 
 // 포지션 크기: 시드 × 1회 손실 한도(2%) ÷ 1주당 손실폭, 종목당 비중 상한(국면별 20/15/10%), 최대 6종목
-const acct = { get() { try { return Number(localStorage.getItem("krvs_acct")) || 10000000; } catch (e) { return 10000000; } },
-  isSet() { try { return !!localStorage.getItem("krvs_acct"); } catch (e) { return false; } },
+// 내 시드: 이 기기(localStorage) 우선, 없으면 GitHub 변수 SEED(다른 기기와 공유). 가상 매매 계좌(1,000만원)와는 별개
+const acct = {
+  get() { let v = 0; try { v = Number(localStorage.getItem("krvs_acct")) || 0; } catch (e) { /* 저장 불가 환경 */ } return v || Number(DATA?.my_seed) || 0; },
+  isSet() { return this.get() > 0; },
   set(v) { try { localStorage.setItem("krvs_acct", String(v)); } catch (e) { /* 저장 불가 환경 */ } } };
+function seedPrompt() {
+  const d = el("div", "plan");
+  d.append(el("div", "rr", "내 시드 금액을 입력하면 이 종목을 몇 주, 어떻게 나눠 살지 계산해 드립니다."));
+  const b = el("button", "pp-dl", "내 설정에서 시드 입력"); b.onclick = openSettings; d.append(b);
+  return d;
+}
 const SLOT = { "상승장": 0.20, "횡보장": 0.15, "하락장": 0.10 };   // 집중 운용: 최대 6종목
 const SPLIT_MIN = 200000;   // 분할 1회분 최소 금액
 const won = (x) => `${Math.round(x).toLocaleString("ko-KR")}원`;
 const man = (x) => `${Math.round(x / 1e4).toLocaleString("ko-KR")}만원`;
 function sizing(entry, stop, o = {}) {
   if (!entry || !stop || entry <= stop) return null;
+  if (!acct.isSet()) return seedPrompt();
   const A = acct.get(), slot = SLOT[o.rg] ?? 0.10, perShare = entry - stop;
   const byRisk = Math.floor(A * 0.02 / perShare), byCap = Math.floor((A * slot) / entry), q = Math.min(byRisk, byCap);
   const box = el("div", "plan");
   if (q <= 0) { box.append(el("div", "rr", `시드 ${man(A)} 기준: 1주 가격이 비중 상한(${Math.round(slot * 100)}%)보다 커서 살 수 없습니다.`)); return box; }
   const h = el("div", "plan-h");
   h.append(el("b", null, `총 ${q.toLocaleString()}주 · 약 ${won(q * entry)}`));
-  h.append(el("span", null, `시드 ${man(A)} · 손절 시 최대 손실 ${won(q * perShare)} (${(q * perShare / A * 100).toFixed(1)}%)${byCap < byRisk ? ` · ${o.rg || ""} 비중 상한 ${Math.round(slot * 100)}%` : ""}`));
+  h.append(el("span", null, `내 시드 ${man(A)} · 손절 시 최대 손실 ${won(q * perShare)} (${(q * perShare / A * 100).toFixed(1)}%)${byCap < byRisk ? ` · ${o.rg || ""} 비중 상한 ${Math.round(slot * 100)}%` : ""}`));
   box.append(h);
   // 나눌 몫이 너무 작으면(추가분 2주 미만 또는 20만원 미만) 분할은 의미가 없어 한 번에 사고판다
   const q1s = Math.round(q * 0.6);                       // 60%를 반올림한 주식 수 (1주 단위라 실제 비율은 표시값을 따름)
@@ -719,6 +729,7 @@ function sizing(entry, stop, o = {}) {
 }
 function holdPlan(h) {
   if (!h["수량"] || !h["매수가"] || !h["종가"]) return null;
+  if (!acct.isSet()) return seedPrompt();
   const A = acct.get(), slot = SLOT[h["국면"]] ?? 0.10, B = h["매수가"], C = h["종가"], q = h["수량"];
   const box = el("div", "plan");
   const lines = [];
@@ -741,21 +752,53 @@ function holdPlan(h) {
     const tr = el("tr"); tr.append(el("th", a.startsWith("추가") ? "up" : "down", a));
     const td = el("td"); td.append(el("b", null, b)); td.append(el("small", null, d)); tr.append(td); tb.append(tr);
   }
-  const hh = el("div", "plan-h"); hh.append(el("b", null, `분할 대응 · 시드 ${man(A)} 기준`));
-  hh.append(el("span", null, `이 종목 매수금액 ${won(B * q)} = 시드의 ${(B * q / A * 100).toFixed(1)}% (${h["국면"] || ""} 상한 ${Math.round(slot * 100)}%)${acct.isSet() ? "" : " · 시드를 입력하지 않아 기본값 1,000만원으로 계산했습니다. 위 '시드 금액'에 실제 계좌 금액을 넣으세요"}`));
+  const hh = el("div", "plan-h"); hh.append(el("b", null, `분할 대응 · 내 시드 ${man(A)} 기준`));
+  hh.append(el("span", null, `이 종목 매수금액 ${won(B * q)} = 시드의 ${(B * q / A * 100).toFixed(1)}% (${h["국면"] || ""} 상한 ${Math.round(slot * 100)}%)`));
   box.append(hh);
   box.append(tb);
   return box;
 }
 function acctInput() {
   const w = el("div", "rr pat");
-  w.append(el("b", null, "시드 금액"));
-  const inp = el("input"); inp.type = "text"; inp.inputMode = "numeric"; inp.value = acct.get().toLocaleString();
-  inp.style.cssText = "font:inherit;font-size:15px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:140px";
-  inp.setAttribute("aria-label", "시드 금액(원)");
-  inp.addEventListener("change", () => { const v = Number(inp.value.replace(/[^0-9]/g, "")); if (v > 0) { acct.set(v); render(); } });
-  w.append(inp); w.append(el("span", null, "원 · 최대 6종목 집중, 1종목 손실 한도 2%, 종목당 최대 상승장 20%·횡보장 15%·하락장 10%로 수량을 계산합니다"));
+  if (acct.isSet()) w.append(document.createTextNode(`내 시드 ${won(acct.get())} 기준으로 수량을 계산합니다 · 최대 6종목, 1종목 손실 2%, 종목당 상승장 20%·횡보장 15%·하락장 10% `));
+  else w.append(document.createTextNode("내 시드를 입력하면 종목별 매수 수량과 분할 계획을 계산합니다 "));
+  const b = el("button", "logout", acct.isSet() ? "변경" : "입력"); b.type = "button"; b.onclick = openSettings; w.append(b);
   return w;
+}
+
+function openSettings() {
+  const box = $("settings");
+  if (!box.classList.contains("hidden") && box.childElementCount) { box.classList.add("hidden"); return; }
+  box.replaceChildren(); box.classList.remove("hidden");
+  box.append(el("span", "name", "내 설정"));
+  const row = el("div", "rr pat"); row.append(el("b", null, "내 시드 금액"));
+  const inp = el("input"); inp.type = "text"; inp.inputMode = "numeric"; inp.value = acct.isSet() ? acct.get().toLocaleString() : ""; inp.placeholder = "예: 10,000,000";
+  inp.style.cssText = "font:inherit;font-size:15px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:150px";
+  inp.setAttribute("aria-label", "내 시드 금액(원)");
+  inp.addEventListener("input", () => { const v = Number(inp.value.replace(/[^0-9]/g, "")); inp.value = v ? v.toLocaleString() : ""; });
+  row.append(inp); row.append(el("span", null, "원")); box.append(row);
+  box.append(el("div", "rr", "실제 매매할 계좌 금액입니다. 매수 후보와 보유 종목의 수량·분할 계획에 쓰입니다. 가상 매매 계좌(1,000만원)와는 따로 계산됩니다."));
+  const msg = el("div", "msg");
+  const btns = el("div", "btns");
+  const save = el("button", "btn", "저장"); save.type = "button";
+  const close = el("button", "btn", "닫기"); close.type = "button"; close.onclick = () => box.classList.add("hidden");
+  save.onclick = async () => {
+    const v = Number(inp.value.replace(/[^0-9]/g, ""));
+    if (!(v > 0)) { msg.textContent = "금액을 숫자로 입력하세요."; return; }
+    acct.set(v); render();
+    msg.textContent = "이 기기에 저장했습니다.";
+    if (ghTok.get()) {                                  // 다른 기기와 공유: Actions 변수 SEED (공개되지 않음, 다음 갱신 때 반영)
+      try {
+        const payload = JSON.stringify({ name: "SEED", value: String(v) });
+        const cur = await gh("actions/variables/SEED", { allow404: true });
+        if (cur) await gh("actions/variables/SEED", { method: "PATCH", body: payload });
+        else await gh("actions/variables", { method: "POST", body: payload });
+        msg.textContent = "이 기기와 GitHub 변수 SEED 에 저장했습니다. 다른 기기에는 다음 갱신 때 반영됩니다.";
+      } catch (e) { msg.textContent = `이 기기에는 저장했지만 공유 저장은 실패했습니다: ${e.message}`; }
+    }
+  };
+  btns.append(save, close); box.append(btns); box.append(msg);
+  box.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function regimeOf(day, mkt) { return day?.meta?.["국면"]?.[mkt] || null; }
@@ -2072,6 +2115,7 @@ async function tryLogin(pw, remember) {
 }
 
 $("login").addEventListener("submit", (e) => { e.preventDefault(); tryLogin($("pw").value, $("remember").checked); });
+$("setbtn").addEventListener("click", openSettings);
 $("logout").addEventListener("click", () => { store.del(); location.replace(location.pathname); });
 const saved = store.get();
 if (saved) tryLogin(saved, true);

@@ -41,6 +41,7 @@ jobs:
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
           DASHBOARD_GH_TOKEN: ${{ secrets.DASHBOARD_GH_TOKEN }}
+          MY_SEED: ${{ vars.SEED }}                     # 내 시드 (대시보드 '내 설정'에서 저장, 암호화된 데이터 안에만 들어감)
           KRX_ID: ${{ secrets.KRX_ID }}
           KRX_PW: ${{ secrets.KRX_PW }}
         run: |
