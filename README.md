@@ -189,7 +189,7 @@ DASHBOARD_PASSWORD=... python vault.py unpack results.enc results   # 로컬에�
 | 워크플로 | 시각 (KST) | 내용 |
 |---|---|---|
 | `screener.yml` | 평일 18:30 | 스크리닝 → 실전 추적 → AI 브리핑 → 저장 → 대시보드 |
-| `morning.yml` | 평일 07:35 | 아침 브리핑. 대시보드 "현재가 갱신" 버튼도 이걸 실행 |
+| `morning.yml` | 평일 07:35 | 아침 브리핑(국면·미국장·보유 종목 손절선·진입 검토·AI) → 07:40 전후 텔레그램 푸시(비밀값 있을 때). 대시보드 "현재가 갱신" 버튼도 이걸 실행 |
 | `backtest.yml` | 매월 1일 10:00 | 1년 재검증. 수동 실행 시 `reanalyze` 옵션 |
 | `site.yml` | `site/**` 변경 시 | 대시보드만 재배포 |
 

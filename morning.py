@@ -283,6 +283,41 @@ def latest_day_dir() -> Path | None:
     return days[-1] if days else None
 
 
+def telegram_text(out: dict) -> str:
+    """장 시작 전 확인용 짧은 요약 (텔레그램 4,096자 한도 안)"""
+    P = lambda x: "-" if x is None else f"{x * 100:+.1f}%"  # noqa: E731
+    L_ = [f"🌅 아침 브리핑 {out['작성일'][4:6]}/{out['작성일'][6:]} (기준 {out['기준일'][4:6]}/{out['기준일'][6:]})"]
+    for m, r in (out.get("국면") or {}).items():
+        L_.append(f"• {('코스피' if m == 'KOSPI' else '코스닥')} {r.get('국면')}{(' ' + str(r.get('지속일')) + '일째') if r.get('지속일') else ''}"
+                  f"{(' · 큰 흐름 ' + r['큰흐름']) if r.get('큰흐름') else ''}")
+    us = out.get("미장")
+    if us:
+        idx = " · ".join(f"{x['이름']} {x['등락']:+.2f}%p" if x["단위"] == "%p" else f"{x['이름']} {P(x['등락'])}" for x in us.get("지수", [])[:3])
+        L_.append(f"🇺🇸 어젯밤 미국: {idx}")
+        mv = [x for x in us.get("섹터", []) if abs(x["등락"]) >= 0.015]
+        if mv:
+            L_.append("  섹터: " + " · ".join(f"{x['그룹']} {P(x['등락'])}" for x in mv[:5]))
+    hs = out.get("보유") or []
+    if hs:
+        L_.append("📌 보유 종목 (손절선 · 현재)")
+        for h in hs:
+            flag = {"stop": "⛔", "near_stop": "⚠️", "target": "🎯"}.get(h.get("상태"), "·")
+            us_ = h.get("미장연결")
+            L_.append(f"{flag} {h.get('종목명')} 손절 {h.get('무효화'):,} · 현재 {h.get('종가'):,} ({P(h.get('수익률'))})"
+                      f"{(' · +1R ' + format(h['익절1R'], ',')) if h.get('익절1R') else ''}"
+                      f"{(' · 미국 ' + us_['그룹'] + ' ' + P(us_['등락'])) if us_ and us_.get('판정') != '보통' else ''}")
+            if h.get("상태") in ("stop", "near_stop", "target"):
+                L_.append(f"   → {h.get('상태설명')}")
+        L_.append("   시가가 손절선 아래로 열리면 규칙상 시가 정리")
+    near = out.get("진입참고_근처") or []
+    if near:
+        L_.append(f"🔎 오늘 진입 검토 {len(near)}건: " + ", ".join(n["종목명"] for n in near[:5]))
+    if out.get("AI"):
+        L_.append("🤖 " + str(out["AI"]).strip().splitlines()[0][:300])
+    L_.append("규칙 기반 참고이며 투자 권유가 아닙니다.")
+    return "\n".join(L_)[:3900]
+
+
 def main():
     now = datetime.now(KST)
     day_dir = latest_day_dir()
@@ -385,6 +420,9 @@ def main():
                                                                 "손익비_진입참고", "업종추세", "상승테마", "미장연결")} for n in near[:8]]})
     d = RESULTS / "morning"
     d.mkdir(parents=True, exist_ok=True)
+    tg = telegram_text(out)
+    if tg:                                         # 장 시작 전 푸시 (텔레그램 비밀값이 있을 때만 워크플로가 보냄, 로그에 내용 안 남김)
+        Path("/tmp/morning_telegram.txt").write_text(tg, encoding="utf-8")
     txt = json.dumps(out, ensure_ascii=False, indent=1, default=str)
     (d / f"{out['작성일']}.json").write_text(txt, encoding="utf-8")
     (d / "latest.json").write_text(txt, encoding="utf-8")
