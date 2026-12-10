@@ -1154,7 +1154,35 @@ function renderTracking() {
   l.append(head);
 }
 
+function renderPortfolioCompare(l, bt) {
+  const pc = bt["포트폴리오_비교"]; if (!pc) return;
+  const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+  const k = el("div", "card");
+  k.append(el("span", "name", "상승장 vs 하락장 · 대응 방식별 100만원 계좌"));
+  const pk = bt["코스피_고점"];
+  if (pk) k.append(el("div", "rr", `코스피 종가 고점 ${fmtD(pk["날짜"])} ${Number(pk["종가"]).toLocaleString()} 기준으로 나눔. 같은 규칙을 두 구간에서 따로 돌려, 양쪽 모두 버티는 방식만 믿을 만합니다.`));
+  const pb = bt["국면별_대응"];
+  if (pb) k.append(el("div", "rr", "국면별 대응(7·8번): " + Object.entries(pb).map(([r, v]) => typeof v === "string" ? `${r} ${v}` : `${r} ${v.mode === "trail" ? "추적 손절(최고가−3×ATR)" : "1차 저항 익절"}·최대 ${v.hold}일·비중 ${Math.round(v.slot * 100)}%`).join(" / ") + " · 국면 = 지수 60일선·20일선 배열 + ADX(14)"));
+  for (const [w, rows] of Object.entries(pc)) {
+    const dist = bt["코스피_국면분포"]?.[w];
+    const first = Object.values(rows)[0] || {};
+    k.append(el("h3", null, w));
+    k.append(el("div", "rr", `코스피 ${P(first["KOSPI_같은기간"])} · 코스닥 ${P(first["KOSDAQ_같은기간"])}` + (dist ? ` · 국면 일수: ${Object.entries(dist).map(([a, b]) => `${a} ${b}일`).join(", ")}` : "")));
+    const tb = el("table", "bt"); const hr = el("tr");
+    ["방식", "100만원 →", "수익률", "승률", "매매", "PF", "최대 낙폭"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+    for (const [name, o] of Object.entries(rows)) {
+      const tr = el("tr");
+      [name, `${Math.round(o["최종평가"]).toLocaleString()}원`, P(o["누적수익률"]), o["승률"] == null ? "-" : Math.round(o["승률"] * 100) + "%",
+       o["매매수"] ?? 0, o["ProfitFactor"] ?? "-", P(o["최대낙폭"])].forEach((x, i) => tr.append(el("td", i === 2 ? sign(o["누적수익률"]) : null, String(x))));
+      tb.append(tr);
+    }
+    const wr = el("div", "btwrap"); wr.append(tb); k.append(wr);
+  }
+  l.append(k);
+}
+
 function renderPortfolio(l, bt) {
+  renderPortfolioCompare(l, bt);
   const pf = bt["포트폴리오_6개월"]; if (!pf) return;
   const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
   const W = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${Math.round(x).toLocaleString()}원`;

@@ -395,7 +395,46 @@ def monthly(eq: pd.Series, capital: float) -> dict:
     return {m: round(float(me[m] / prev[m] - 1), 4) for m in me.index}
 
 
+def market_regime(ib: pd.DataFrame) -> dict:
+    """지수 국면 (전문가들이 흔히 쓰는 추세·추세강도 조합)
+    - 상승장: 종가 > 60일선 이고 20일선 > 60일선, ADX(14) ≥ 20 (추세 있음)
+    - 하락장: 종가 < 60일선 이고 20일선 < 60일선
+    - 횡보장: 그 밖 (방향이 엇갈리거나 ADX < 20 으로 추세가 약함)"""
+    c, hi, lo = (ib[k].astype(float) for k in ("종가", "고가", "저가"))
+    ma20, ma60 = c.rolling(20).mean(), c.rolling(60).mean()
+    up, dn = hi.diff(), -lo.diff()
+    pdm = ((up > dn) & (up > 0)) * up
+    ndm = ((dn > up) & (dn > 0)) * dn
+    tr = pd.concat([hi - lo, (hi - c.shift()).abs(), (lo - c.shift()).abs()], axis=1).max(axis=1)
+    atr = tr.ewm(alpha=1 / 14, adjust=False).mean()
+    pdi = 100 * pdm.ewm(alpha=1 / 14, adjust=False).mean() / atr
+    ndi = 100 * ndm.ewm(alpha=1 / 14, adjust=False).mean() / atr
+    adx = (100 * (pdi - ndi).abs() / (pdi + ndi)).ewm(alpha=1 / 14, adjust=False).mean()
+    out = {}
+    for d in c.index:
+        if pd.isna(ma60[d]):
+            continue
+        if c[d] > ma60[d] and ma20[d] > ma60[d] and adx[d] >= 20:
+            lab = "상승장"
+        elif c[d] < ma60[d] and ma20[d] < ma60[d]:
+            lab = "하락장"
+        else:
+            lab = "횡보장"
+        out[d.strftime("%Y%m%d")] = lab
+    return out
+
+
+# 국면별 대응 (실무 관행: 추세장은 이익을 길게, 횡보장은 박스 상단에서 실현, 하락장은 현금)
+REGIME_PLAYBOOK = {
+    "상승장": {"mode": "trail", "hold": 40, "slot": 0.10},     # 샹들리에 추적 손절, 고정 목표 없음
+    "횡보장": {"mode": "target", "hold": 20, "slot": 0.07},    # 1차 저항에서 실현, 비중 축소
+    "하락장": None,                                              # 신규 매수 중단
+}
+
+
 def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, exclude: tuple = (),
+                  only: tuple | None = None, mkt_ma: int | None = None, exits: dict | None = None,
+                  regime: bool = False,
                   capital: float = 1_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -403,8 +442,18 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
     - 청산: 시가 손절 이하 → 시가, 장중 손절 터치 → 손절가, 목표 도달 → 목표가, 20거래일째 종가
     - 자금: 시작 1,000만원, 신규 매수마다 평가금액의 10%, 최대 10종목, 같은 종목 중복 보유 없음
     - 하루 후보가 남는 슬롯보다 많으면 총점 높은 순"""
+    exits = exits or {}
     cand = sig[(sig["날짜"].isin(days)) & (sig["계획_통과"].fillna(False).astype(bool))
                & (~sig["전략"].isin(exclude)) & sig["계획_목표"].notna()].copy()
+    if only:
+        cand = cand[cand["전략"].isin(only)]
+    reg = {m: market_regime(ib) for m, ib in idx.items()} if regime else {}
+    mkt_ok = {}
+    if mkt_ma:                                                   # 시장 필터: 지수 종가 > 지수 N일선일 때만 신규 진입
+        for mkt, ib in idx.items():
+            c = ib["종가"].astype(float)
+            ok = c > c.rolling(mkt_ma).mean()
+            mkt_ok[mkt] = {d.strftime("%Y%m%d"): bool(v) for d, v in ok.items()}
     cand = cand.sort_values(["날짜", "총점"], ascending=[True, False])
     by_day = {d: g for d, g in cand.groupby("날짜")}
     cal = [d for d in days]
@@ -438,12 +487,22 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                 del pend[t]
                 if fill <= o["손절"] or (o["목표"] and fill >= o["목표"]) or len(pos) >= max_pos:
                     continue
-                amt = min(cash, equity(d) * slot)
+                amt = min(cash, equity(d) * o.get("비중", slot))
                 q = int(amt // fill)
                 if q <= 0:
                     continue
                 cash -= q * fill
-                pos[t] = {**o, "매수가": fill, "수량": q, "매수일": d, "보유일": 0}
+                ex = o.get("청산규칙") or exits.get(o["전략"], {})
+                atr = None
+                if ex.get("mode") == "trail":
+                    h = hist[t]; k = h.index.searchsorted(pd.Timestamp(d))
+                    seg = h.iloc[max(0, k - 22):k]
+                    if len(seg) >= 5:
+                        pc = seg["종가"].shift(1)
+                        tr_ = pd.concat([seg["고가"] - seg["저가"], (seg["고가"] - pc).abs(), (seg["저가"] - pc).abs()], axis=1).max(axis=1)
+                        atr = float(tr_.mean())
+                pos[t] = {**o, "매수가": fill, "수량": q, "매수일": d, "보유일": 0, "모드": ex.get("mode", "target"),
+                          "보유한도": ex.get("hold", hold), "ATR": atr, "최고가": fill, "초기손절": o["손절"]}
         # 2) 보유 종목 청산 확인 (체결 당일 포함)
         for t in list(pos):
             p = pos[t]
@@ -451,21 +510,25 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
             if op is None:
                 continue
             out = None
+            trail = p["모드"] == "trail" and p["ATR"]
             if p["매수일"] != d and op <= p["손절"]:
-                out = (op, "손절(갭)")
+                out = (op, "손절(갭)" if p["손절"] <= p["초기손절"] else "추적손절")
             elif lo <= p["손절"]:
-                out = (p["손절"], "손절")
-            elif hi >= p["목표"]:
+                out = (p["손절"], "손절" if p["손절"] <= p["초기손절"] else "추적손절")
+            elif not trail and hi >= p["목표"]:
                 out = (max(op, p["목표"]) if p["매수일"] != d else p["목표"], "목표")
             else:
                 p["보유일"] += 1
-                if p["보유일"] >= hold:
+                if p["보유일"] >= p["보유한도"]:
                     out = (cl, "기간만료")
+                elif trail:                                     # 샹들리에: 보유 중 최고가 − 3×ATR, 올리기만
+                    p["최고가"] = max(p["최고가"], hi)
+                    p["손절"] = max(p["손절"], p["최고가"] - 3 * p["ATR"])
             if out:
                 cash += p["수량"] * out[0] * (1 - COST_ROUNDTRIP)
                 r = out[0] / p["매수가"] * (1 - COST_ROUNDTRIP) - 1
                 trades.append({"신호일": p["신호일"], "매수일": p["매수일"], "매도일": str(d), "종목코드": t, "종목명": p["종목명"],
-                               "전략": p["전략"], "매수가": round(p["매수가"]), "매도가": round(out[0]), "청산": out[1],
+                               "전략": p["전략"], "국면": p.get("국면"), "매수가": round(p["매수가"]), "매도가": round(out[0]), "청산": out[1],
                                "수익률": round(r, 4), "R": round((out[0] - p["매수가"]) / (p["매수가"] - p["손절"]), 2)})
                 del pos[t]
         # 3) 오늘 신호 → 내일부터 주문
@@ -474,11 +537,17 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                 t = s["종목코드"]
                 if t in pos or t in pend or len(pos) + len(pend) >= max_pos:
                     continue
+                if mkt_ma and not mkt_ok.get(s["시장"], {}).get(d, False):
+                    continue
+                rg = reg.get(s["시장"], {}).get(d) if regime else None
+                if regime and (rg is None or REGIME_PLAYBOOK[rg] is None):
+                    continue
                 close = float(s["신호종가"])
                 wait_mode = close > s["계획_진입"] * 1.03
                 pend[t] = {"신호일": d, "종목명": s["종목명"], "전략": s["전략"], "진입": float(s["계획_진입"]),
                            "손절": float(s["계획_손절"]), "목표": float(s["계획_목표"]),
-                           "방식": "지정가" if wait_mode else "시가", "만료": i + (wait if wait_mode else 1)}
+                           "방식": "지정가" if wait_mode else "시가", "만료": i + (wait if wait_mode else 1),
+                           "국면": rg, **({"청산규칙": REGIME_PLAYBOOK[rg], "비중": REGIME_PLAYBOOK[rg]["slot"]} if rg else {})}
         curve.append((d, equity(d)))
 
     last = cal[-1]
@@ -511,7 +580,10 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                     "ProfitFactor": round(float(x[x > 0].sum() / -x[x < 0].sum()), 2) if (x < 0).any() else None,
                     "평균R": round(float(done["R"].mean()), 2) if len(done) else None,
                     "목표": int((done["청산"] == "목표").sum()), "손절": int(done["청산"].str.startswith("손절").sum()),
+                    "추적손절": int((done["청산"] == "추적손절").sum()),
                     "기간만료": int((done["청산"] == "기간만료").sum()),
+                    "국면별": {k: {"매매": int(len(g)), "승률": round(float((g["수익률"] > 0).mean()), 3),
+                                 "평균수익률": round(float(g["수익률"].mean()), 4)} for k, g in done.groupby("국면")} if "국면" in done and done["국면"].notna().any() else {},
                     "전략별": {k: {"매매": int(len(g)), "승률": round(float((g["수익률"] > 0).mean()), 3),
                                  "평균수익률": round(float(g["수익률"].mean()), 4)} for k, g in done.groupby("전략")},
                     "월별수익률": monthly(eq, capital)})
@@ -798,6 +870,37 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
     try:
         sim_days = test_days[-PORTFOLIO_DAYS:]
         allsig = pd.DataFrame(sigs)
+        TWO = ("pullback", "dryup")
+        EX = {"pullback": {"mode": "trail", "hold": 40}, "dryup": {"mode": "target", "hold": 5}}
+        scen = [("1 지금 규칙", {}), ("2 슈팅 제외", {"exclude": ("shot",)}),
+                ("3 눌림목+고갈후증가", {"only": TWO}),
+                ("4 3번+시장필터", {"only": TWO, "mkt_ma": 60}),
+                ("5 4번+전략별 청산", {"only": TWO, "mkt_ma": 60, "exits": EX}),
+                ("6 5번(시장필터 20일선)", {"only": TWO, "mkt_ma": 20, "exits": EX}),
+                ("7 국면별 대응(눌림목+고갈후증가)", {"only": TWO, "regime": True}),
+                ("8 국면별 대응(슈팅 제외 전체)", {"exclude": ("shot",), "regime": True})]
+        # 코스피 종가 고점을 기준으로 '하락 전 6개월(상승장)'과 '고점 이후(하락장)'로 나눈다
+        kc = idx["KOSPI"]["종가"].astype(float)
+        kc = kc[(kc.index >= pd.Timestamp(test_days[0])) & (kc.index <= pd.Timestamp(test_days[-1]))]
+        peak = kc.idxmax().strftime("%Y%m%d")
+        pi = test_days.index(peak) if peak in test_days else len(test_days) // 2
+        windows = {f"하락 전 6개월 (~{peak[4:6]}/{peak[6:]} 고점)": test_days[max(0, pi - PORTFOLIO_DAYS + 1):pi + 1],
+                   f"고점 이후 ({peak[4:6]}/{peak[6:]}~)": test_days[pi + 1:]}
+        summary["코스피_고점"] = {"날짜": peak, "종가": round(float(kc.max()), 2)}
+        rk = market_regime(idx["KOSPI"])
+        summary["코스피_국면분포"] = {w: pd.Series([rk.get(d) for d in wd]).value_counts().to_dict() for w, wd in windows.items()}
+        summary["국면별_대응"] = {k: (v or "신규 매수 중단") for k, v in REGIME_PLAYBOOK.items()}
+        log(f"  코스피 고점 {peak} {kc.max():,.0f}")
+        summary["포트폴리오_비교"] = {}
+        for wname, wdays in windows.items():
+            summary["포트폴리오_비교"][wname] = {}
+            for sname, kw in scen:
+                o, _ = portfolio_sim(allsig, hist, idx, wdays, **kw)
+                o.pop("자산곡선", None)
+                summary["포트폴리오_비교"][wname][sname] = o
+                log(f"[비교 {wname} {sname}] {o['누적수익률']:+.1%} · 승률 {o.get('승률')} · 매매 {o.get('매매수')} · MDD {o['최대낙폭']:+.1%}")
+            k = summary["포트폴리오_비교"][wname]["1 지금 규칙"]
+            log(f"  {wname} 지수: KOSPI {k.get('KOSPI_같은기간')} KOSDAQ {k.get('KOSDAQ_같은기간')}")
         summary["포트폴리오_6개월"] = {}
         trades_all = []
         for label, excl in (("전체 전략", ()), ("바닥 슈팅 제외", ("shot",))):
