@@ -435,7 +435,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                   only: tuple | None = None, mkt_ma: int | None = None, exits: dict | None = None,
                   regime: bool = False, rr_gate: bool = True, min_rs: int | None = None, leaders_only: bool = False,
                   split: bool = False, slots: dict | None = None, risk: float | None = None,
-                  short: str | None = None,
+                  short: str | None = None, limit_all: bool = False,
                   capital: float = 10_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -451,7 +451,8 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
         손절 = 계획 손절과 (체결가 − ATR) 중 높은 값, 체결일 장 마감 후 체결일 저가 −0.5% 로 한 번 더 좁힘(더 높을 때만).
         수량은 이 짧은 손절 기준 손실 2% 로 계산. 5거래일째 종가가 체결가 이하면 정리(시간 손절).
         A: 5일 안에 +1R 도달 시 절반 익절·손절 본전, 나머지는 종가가 10일선 아래면 정리 (최대 20일)
-        B: 1차 저항 전량 익절 (최대 20일)"""
+        B: 1차 저항 전량 익절 (최대 20일)
+    - limit_all=True: '지금 구간' 종목도 다음날 시가 대신 진입가 지정가(10거래일)로만 체결 — 갭상승 추격 매수 없음"""
     exits = exits or {}
     gate = sig["계획_통과"].fillna(False).astype(bool) if rr_gate else pd.Series(True, index=sig.index)
     cand = sig[(sig["날짜"].isin(days)) & gate & (~sig["전략"].isin(exclude)) & sig["계획_목표"].notna()].copy()
@@ -638,7 +639,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                 if regime and (rg is None or REGIME_PLAYBOOK[rg] is None):
                     continue
                 close = float(s["신호종가"])
-                wait_mode = close > s["계획_진입"] * 1.03
+                wait_mode = limit_all or close > s["계획_진입"] * 1.03
                 pend[t] = {"신호일": d, "종목명": s["종목명"], "전략": s["전략"], "진입": float(s["계획_진입"]),
                            "손절": float(s["계획_손절"]), "목표": float(s["계획_목표"]),
                            "방식": "지정가" if wait_mode else "시가", "만료": i + (wait if wait_mode else 1),
@@ -979,6 +980,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
                 ("8-집중 8번 + 6종목 집중(20·15%, 손실 2%)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE}),
                 ("8-집중분할 8-집중 + 분할 매수·매도", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "split": True}),
                 ("7-집중 7번 + 6종목 집중", {"only": TWO, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE}),
+                ("18 8-집중 + 진입가 지정가 통일", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "limit_all": True}),
                 ("16 단기 스윙 A (8-집중 기반, +1R 절반·10일선)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("17 단기 스윙 B (8-집중 기반, 1차 저항 전량)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "B"}),
                 ("16-7 단기 스윙 A (눌림목+고갈후증가)", {"only": TWO, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
