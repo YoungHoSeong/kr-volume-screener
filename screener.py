@@ -230,6 +230,9 @@ def volume_profile_levels(h: pd.DataFrame, close: float, days: int = 60, bins: i
     return (round(above[0]) if above else None, round(below[0]) if below else None)
 
 
+BOTTOM_MAX = 15   # 바닥 패턴 관찰 목록 최대 종목 수
+
+
 def sanitize(h: pd.DataFrame) -> pd.DataFrame:
     """거래정지일 등 시가·고가·저가가 0 인 행은 종가로 채운다 (네이버 일봉 특성)"""
     h = h.copy()
@@ -1172,10 +1175,30 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     watch.sort(key=lambda x: (order.get(x["감지상태"], 9), -(x.get("슈팅거래대금배수") or 0)))
     print(f"  바닥 슈팅 감지 {len(watch)}종목", file=sys.stderr)
     import patterns as PT
-    res_g = []
+    res_g, g_drop, g_kind = [], {}, {}
     for t, r0 in rows.items():
         bp = r0.get("_bottom")
         if not bp:
+            continue
+        for x in bp.values():
+            g_kind[x["패턴"]] = g_kind.get(x["패턴"], 0) + 1
+        # 하락장에는 30% 넘게 빠진 종목이 많아 '쌍바닥 모양'이 흔하다. 바닥에서 실제로 돌아서는 종목만 남긴다
+        # (불코우스키·오닐: 돌파 후 시장보다 강하고, 20일선이 돌아섰고, 넥라인에서 너무 멀지 않은 패턴)
+        try:
+            hc = sanitize(hists[t])["종가"].astype(float)
+            ma20 = hc.rolling(20).mean()
+            neck = max(float(x.get("넥라인") or x.get("박스상단") or 0) for x in bp.values())
+            why = None
+            if (r0.get("RS") or 0) < 50:
+                why = "상대강도 50 미만 (시장보다 약함)"
+            elif not (hc.iloc[-1] > ma20.iloc[-1] and ma20.iloc[-1] >= ma20.iloc[-6]):
+                why = "20일선 아래거나 20일선이 아직 하락"
+            elif neck and hc.iloc[-1] > neck * 1.10:
+                why = "넥라인보다 10% 넘게 올라 추격 구간"
+        except Exception:  # noqa: BLE001
+            why = None
+        if why:
+            g_drop[why] = g_drop.get(why, 0) + 1
             continue
         r = {k: v for k, v in r0.items() if not k.startswith("_")}
         cands = [(PT.levels(p, float(r["종가"]), "throwback" if p.get("되돌림진입") else "breakout"), p) for p in bp.values()]
@@ -1194,8 +1217,12 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         r["총점"] = int(min(100, 40 + 20 * min(rr, 2) + 100 * min(float(p.get("패턴높이") or 0.1), 0.2)))
         r["제안등급"] = "바닥 패턴 완성" if lv["손익비_통과"] else "관찰 보류(손익비)"
         res_g.append(r)
-    res_g.sort(key=lambda x: (not x["손익비_통과"], -x["총점"]))
-    print(f"  바닥 패턴 완성 {len(res_g)}종목", file=sys.stderr)
+    res_g.sort(key=lambda x: (not x["손익비_통과"], -x["총점"], -(x.get("RS") or 0)))
+    n_all = len(res_g)
+    res_g = res_g[:BOTTOM_MAX]                                    # 관찰 목록이 바닥 패턴으로 뒤덮이지 않게 상위만
+    print(f"  바닥 패턴 감지 " + ", ".join(f"{k} {v}" for k, v in g_kind.items()) +
+          f" → 걸러짐 " + (", ".join(f"{k} {v}" for k, v in g_drop.items()) or "0") +
+          f" → 남음 {n_all} → 표시 {len(res_g)}종목", file=sys.stderr)
     try:
         sector_activity(rows, sectors)
     except Exception as e:  # noqa: BLE001
