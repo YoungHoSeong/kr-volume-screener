@@ -192,3 +192,31 @@ def candidate_levels(h: pd.DataFrame, lv: dict, cfg: S.Config) -> dict:
         "근접저항": round(min(near)) if near else None, "근접저항근거": near_src,
         "저항후보": " · ".join(f"{x:,.0f}원 {'/'.join(dict.fromkeys(ns))}" for x, ns in cand_txt),
     }
+
+
+def entry_plan(key: str, r: dict) -> dict:
+    """패턴별 진입 자리 (분석으로 정한 가격 → 이 가격 기준으로 손절·목표·손익비를 계산한다)
+    - 눌림목: 현재가 아래 가장 가까운 지지(20일선·매물대·60일선). 이미 지지 +2% 이내면 지금 구간.
+    - 고갈 후 첫 증가: 수축 구간(20일 박스) 상단 돌파 확인 자리. 이미 위에 있으면 박스 상단 +1% 되돌림 대기.
+    - 그 밖(관찰용): 가장 가까운 지지.
+    지지 아래로 이미 내려와 있으면 '진입 자리 없음'으로 표시한다."""
+    close = float(r["종가"])
+
+    def ok(x):
+        return x is not None and not (isinstance(x, float) and np.isnan(x))
+
+    named = [("20일선", r.get("MA20")), ("매물대 지지", r.get("매물대_지지")), ("60일선", r.get("MA60"))]
+    sups = sorted(((float(x), n) for n, x in named if ok(x) and float(x) <= close * 1.005), reverse=True)
+    if key == "dryup" and ok(r.get("20일_박스상단")):
+        top = float(r["20일_박스상단"])
+        if close <= top * 1.03:
+            return {"진입참고": round(min(close, top * 1.01)), "진입근거": f"수축 박스 상단({top:,.0f}원) 돌파 확인 자리",
+                    "진입상태": "지금 구간"}
+        return {"진입참고": round(top * 1.01), "진입근거": f"수축 박스 상단({top:,.0f}원) +1%까지 되돌림 대기",
+                "진입상태": "대기"}
+    if not sups:
+        return {"진입참고": round(close), "진입근거": "가까운 지지 없음 — 현재가 기준(추격 주의)", "진입상태": "지지 없음"}
+    px, src = sups[0]
+    if close <= px * 1.02:
+        return {"진입참고": round(close), "진입근거": f"{src}({px:,.0f}원) 바로 위 — 지금 구간", "진입상태": "지금 구간"}
+    return {"진입참고": round(px * 1.005), "진입근거": f"{src}({px:,.0f}원)까지 눌림 대기", "진입상태": "대기"}

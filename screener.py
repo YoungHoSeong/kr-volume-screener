@@ -1117,11 +1117,14 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
           file=sys.stderr)
 
     # 5) 전략별 점수
-    def build(codes, scorer, tierer, leveler=None):
+    def build(codes, scorer, tierer, leveler=None, key=None):
         out = []
         for t in codes:
             r = dict(rows[t])
             r.update((leveler or price_levels)(r))
+            if leveler is None and key:                          # 패턴별 진입 자리 → 이 가격 기준으로 손절·목표 계산
+                import levels as L
+                r.update(L.entry_plan(key, r))
             if leveler is None:                                  # 슈팅 전략은 장대양봉 중심값 기준 유지
                 try:
                     import levels as L
@@ -1146,11 +1149,11 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
             out.append(r)
         return sorted(out, key=lambda x: (not x.get("손익비_통과"), -x["총점"]))
 
-    res_a = build(passed_a, lambda r: score(r, r), suggest_tier)
-    res_b = build(passed_b, score_quiet, tier_simple)
-    res_c = build(passed_c, score_dryup, tier_simple)
-    res_d = build(passed_d, score_reversal, tier_simple)
-    res_e = build(passed_e, score_pullback, tier_simple)
+    res_a = build(passed_a, lambda r: score(r, r), suggest_tier, key="surge")
+    res_b = build(passed_b, score_quiet, tier_simple, key="quiet")
+    res_c = build(passed_c, score_dryup, tier_simple, key="dryup")
+    res_d = build(passed_d, score_reversal, tier_simple, key="reversal")
+    res_e = build(passed_e, score_pullback, tier_simple, key="pullback")
     res_f = build(passed_f, score_shot, tier_simple, shot_levels)
     watch = []
     order = {"오늘 슈팅": 0, "조정 중": 1, "상승 지속(조정 전)": 2, "조정 과다": 3, "장대양봉 절반 이탈(무효)": 4}

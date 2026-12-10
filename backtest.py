@@ -221,10 +221,9 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
                 if key == "shot":
                     plv = S.shot_levels(row)
                 else:
-                    if lv_cache is None:
-                        r0 = {**row, **S.price_levels(row)}
-                        lv_cache = {**r0, **L.candidate_levels(hh, r0, cfg)}
-                    plv = lv_cache
+                    r0 = {**row, **S.price_levels(row)}
+                    r0.update(L.entry_plan(key, r0))                 # 스크리너와 같은 패턴별 진입 자리
+                    plv = {**r0, **L.candidate_levels(hh, r0, cfg)}
                 plan = {"계획_진입": float(plv["진입참고"]), "계획_손절": float(plv["무효화"]),
                         "계획_목표": float(plv["1차저항"]) if plv.get("1차저항") else None,
                         "계획_손익비": plv.get("손익비_진입참고"), "계획_통과": bool(plv.get("손익비_통과"))}

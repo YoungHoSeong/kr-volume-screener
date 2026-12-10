@@ -192,6 +192,7 @@ def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict,
                     "손익비_판정": lv.get("손익비_판정"), "손절근거": lv.get("손절근거"),
                     "총점": int(r["총점"]), "공시_리스크": nz(r.get("공시_리스크")),
                     "고수조건": nz(r.get("고수조건")), "목표근거": lv.get("목표근거"),
+                    "진입근거": nz(r.get("진입근거")), "진입상태": nz(r.get("진입상태")),
                     "국면": ((regimes or {}).get(r["시장"]) or {}).get("국면"),
                     "대응": RG.PLAYBOOK_TEXT.get(((regimes or {}).get(r["시장"]) or {}).get("국면"), None),
                 })

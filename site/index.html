@@ -467,7 +467,7 @@ function card(c, strat) {
     const lb = el("div", "lvbox");
     const lvl = (label, v, sub) => { const d = el("div", "lv"); d.append(el("span", null, label)); d.append(el("b", null, v == null ? "-" : num(v))); if (sub) d.append(el("small", null, sub)); lb.append(d); };
     const E0 = c["진입참고"], S0 = c["무효화"], T0 = c["1차저항"], C0 = c["종가"];
-    lvl("진입 참고", E0, E0 != null ? `현재가 대비 ${pct(E0 / C0 - 1)}` : null);
+    lvl(c["진입상태"] === "대기" ? "진입 대기가" : "진입 참고", E0, E0 != null ? (Math.abs(E0 / C0 - 1) < 0.0005 ? "현재가" : `현재가 대비 ${pct(E0 / C0 - 1)}`) : null);
     lvl("손절 참고", S0, E0 ? `진입가 대비 ${pct(S0 / E0 - 1)}` : null);
     lvl("1차 저항", T0, T0 != null && E0 ? `진입가 대비 ${pct(T0 / E0 - 1)}` : null);
     k.append(lb);
@@ -485,9 +485,11 @@ function card(c, strat) {
         .forEach((x) => tg.append(el("span", ver.includes(x) ? "tag ver" : "tag ok", ver.includes(x) ? `${x} · 검증됨 ✓` : x)));
       k.append(tg);
     }
+    if (c["진입근거"]) k.append(el("div", `zone ${c["진입상태"] === "대기" ? "wait" : c["진입상태"] === "지금 구간" ? "go" : "wait"}`, `진입 자리: ${c["진입근거"]}`));
+    const sz = sizing(E0, S0); if (sz) k.append(sz);
     const rrE = E0 && T0 && E0 > S0 ? (T0 - E0) / (E0 - S0) : null, rrC = T0 && C0 > S0 ? (T0 - C0) / (C0 - S0) : null;
     const rv = el("div", "rr", `손익비 = 이익폭 ÷ 손실폭 — 진입 참고가에서 사면 ${rr(rrE)} (+${E0 && T0 ? ((T0 / E0 - 1) * 100).toFixed(1) : "-"}% ÷ ${E0 ? ((1 - S0 / E0) * 100).toFixed(1) : "-"}%) · 지금 가격에서 사면 ${rr(rrC)}${c["손절근거"] ? " · 손절 근거: " + c["손절근거"] : ""}`);
-    if (c["진입상태"]) k.append(el("div", String(c["진입상태"]).startsWith("대기") ? "zone wait" : "zone go",
+    if (c["진입상태"] && c["슈팅중간값"] != null && !c["진입근거"]) k.append(el("div", String(c["진입상태"]).startsWith("대기") ? "zone wait" : "zone go",
       `${c["진입상태"]}${c["2차목표"] ? ` · 목표1 ${num(c["1차저항"])} / 목표2 ${num(c["2차목표"])}` : ""}`));
     if (c["근접저항"] || c["목표근거"] || c["저항후보"]) {
       const why = el("div", "nearres");
@@ -631,6 +633,30 @@ function renderLeadersThemes(l, day) {
     k2.append(lst);
   }
   l.append(k2);
+}
+
+// 포지션 크기: 계좌 금액 × 1회 손실 한도(2%) ÷ 1주당 손실폭, 종목당 비중 상한 10%
+const acct = { get() { try { return Number(localStorage.getItem("krvs_acct")) || 1000000; } catch (e) { return 1000000; } },
+  set(v) { try { localStorage.setItem("krvs_acct", String(v)); } catch (e) { /* 저장 불가 환경 */ } } };
+function sizing(entry, stop) {
+  if (!entry || !stop || entry <= stop) return null;
+  const A = acct.get(), risk = A * 0.02, perShare = entry - stop;
+  const byRisk = Math.floor(risk / perShare), byCap = Math.floor((A * 0.10) / entry), q = Math.min(byRisk, byCap);
+  const d = el("div", "rr");
+  if (q <= 0) { d.textContent = `계좌 ${Math.round(A / 10000).toLocaleString()}만원 기준: 1주 가격이 비중 상한(10%)보다 커서 살 수 없습니다.`; return d; }
+  d.append(el("b", null, "살 수량"));
+  d.append(document.createTextNode(`${q.toLocaleString()}주 · 약 ${Math.round(q * entry).toLocaleString()}원 — 계좌 ${Math.round(A / 10000).toLocaleString()}만원, 손절 시 손실 약 ${Math.round(q * perShare).toLocaleString()}원 (${(q * perShare / A * 100).toFixed(1)}%)${byCap < byRisk ? " · 비중 상한 10% 적용" : ""}`));
+  return d;
+}
+function acctInput() {
+  const w = el("div", "rr pat");
+  w.append(el("b", null, "계좌 금액"));
+  const inp = el("input"); inp.type = "text"; inp.inputMode = "numeric"; inp.value = acct.get().toLocaleString();
+  inp.style.cssText = "font:inherit;font-size:15px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:140px";
+  inp.setAttribute("aria-label", "계좌 금액(원)");
+  inp.addEventListener("change", () => { const v = Number(inp.value.replace(/[^0-9]/g, "")); if (v > 0) { acct.set(v); render(); } });
+  w.append(inp); w.append(el("span", null, "원 · 1회 손실 한도 2%, 종목당 최대 10%로 살 수량을 계산합니다"));
+  return w;
 }
 
 function regimeOf(day, mkt) { return day?.meta?.["국면"]?.[mkt] || null; }
@@ -856,6 +882,7 @@ function render() {
     stat(s0, "관찰", String(mg.watch.length));
     stat(s0, "바닥 패턴 완성", String(mg.watch.concat(mg.buy).filter((it) => it.ents.some((e) => e.key === "bottom")).length));
     const l = $("list"); l.replaceChildren();
+    l.append(acctInput());
     if (CUR.strat === "buy" && day.ai_brief) {
       const d = el("details", "card"); d.append(el("summary", null, "AI 브리핑 보기"));
       d.append(mdToNodes(String(day.ai_brief).split("===TELEGRAM===")[0])); l.append(d);
@@ -1111,6 +1138,8 @@ function renderMorning(statsBox, append = false) {
     lvl("손절 참고", n["무효화"], `진입가 대비 ${pct(n["무효화"] / n["진입참고"] - 1)}`);
     lvl("1차 저항", n["1차저항"], n["1차저항"] ? `진입가 대비 ${pct(n["1차저항"] / n["진입참고"] - 1)}` : null);
     k.append(lb);
+    if (n["진입근거"]) k.append(el("div", `zone ${n["진입상태"] === "지금 구간" ? "go" : "wait"}`, `진입 자리: ${n["진입근거"]}`));
+    { const sz = sizing(n["진입참고"], n["무효화"]); if (sz) k.append(sz); }
     if (n["국면"]) k.append(el("div", `rr regline ${n["국면"] === "하락장" ? "bad" : ""}`, `${n["국면"]} → ${n["대응"] || ""}`));
     if (n["고수조건"]) { const v = verifiedConds(n["전략"]); const tg = el("div", "xtags"); String(n["고수조건"]).split(",").filter(Boolean).forEach((x) => tg.append(el("span", v.includes(x) ? "tag ver" : "tag ok", v.includes(x) ? `${x} ✓검증` : x))); k.append(tg); }
     k.append(el("div", "rr", `${n["손익비_판정"] ? "손익비 " + n["손익비_판정"] + " · " : ""}${n["손절근거"] ? "손절 근거: " + n["손절근거"] + " · " : ""}진입 참고가 기준 손익비 ${n["손익비_진입참고"] == null ? "-" : Number(n["손익비_진입참고"]).toFixed(1) + " : 1"}${n["공시_리스크"] && !String(n["공시_리스크"]).includes("확인 불가") ? " · 공시: " + n["공시_리스크"] : ""}`));

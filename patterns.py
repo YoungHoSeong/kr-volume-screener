@@ -175,4 +175,7 @@ def levels(p: dict, close: float, mode: str = "breakout") -> dict:
             "손익비_통과": bool(rr and rr >= 1.5),
             "손절근거": "넥라인 -7% 또는 마지막 저점 -2% 중 높은 값" if p["패턴"] != "슈팅 후 바닥 다짐" else "바닥 다짐 박스 하단·중심값 -2%",
             "목표근거": f"{p['패턴']} 측정 목표(패턴 높이)",
-            "진입방식": "넥라인 되돌림(눌림) 대기" if mode == "throwback" and p.get("되돌림진입") else "돌파 확인 후"}
+            "진입방식": "넥라인 되돌림(눌림) 대기" if mode == "throwback" and p.get("되돌림진입") else "돌파 확인 후",
+            "진입근거": (f"넥라인({p['넥라인']:,}원) +2%까지 되돌림 대기" if mode == "throwback" and p.get("되돌림진입")
+                     else f"박스 상단({p.get('박스상단') or p.get('넥라인'):,}원) 돌파 확인 자리"),
+            "진입상태": "대기" if entry < close * 0.99 else "지금 구간"}
