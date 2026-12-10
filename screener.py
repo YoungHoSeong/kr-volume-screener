@@ -1001,7 +1001,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
             if s["거래대금"] >= 1_000_000_000:                  # 바닥 패턴(쌍바닥·역헤드앤숄더·슈팅 후 바닥 다짐)
                 try:
                     import patterns as PT
-                    bp = PT.bottom_patterns(h, cfg)
+                    bp = PT.bottom_patterns(h, cfg, within=10)   # 최근 10일 안 돌파 → 넥라인 되돌림 대기
                 except Exception:  # noqa: BLE001
                     bp = {}
                 if bp:
@@ -1151,7 +1151,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         if not bp:
             continue
         r = {k: v for k, v in r0.items() if not k.startswith("_")}
-        cands = [(PT.levels(p, float(r["종가"])), p) for p in bp.values()]
+        cands = [(PT.levels(p, float(r["종가"]), "throwback" if p.get("되돌림진입") else "breakout"), p) for p in bp.values()]
         cands.sort(key=lambda x: (not x[0]["손익비_통과"], -(x[0]["손익비_진입참고"] or -9)))
         lv, p = cands[0]
         r.update(lv)

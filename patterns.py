@@ -7,7 +7,7 @@
 - 슈팅 후 바닥 다짐: 40일 안 바닥권 장대양봉(슈팅) 뒤 10일 이상 장대양봉 중심값을 종가로 지키며
   최근 10일 고저폭 12% 이하로 좁아지고, 거래량이 슈팅일의 30% 이하로 줄었으며, 종가가 20일선 위·20일선 상승.
 
-목표는 패턴 높이만큼(측정 목표, Bulkowski 방식). 손절은 넥라인 -5%(돌파 실패) 또는 마지막 저점 -2% 중 높은 값.
+목표는 패턴 높이만큼(측정 목표, Bulkowski 방식). 손절은 넥라인 -7%(돌파 실패) 또는 마지막 저점 -2% 중 높은 값. 진입은 돌파 직후 또는 넥라인 되돌림(눌림).
 돌파 확인 전에는 '형성 중'으로만 표시하고 신호로 쓰지 않는다.
 """
 from __future__ import annotations
@@ -38,53 +38,76 @@ def _breakout(c: np.ndarray, v: np.ndarray, neck: float, within: int = 5) -> int
     return None
 
 
-def double_bottom(h: pd.DataFrame, look: int = 120) -> dict | None:
-    g = h.tail(look)
+def _vol_around(v: np.ndarray, i: int) -> float:
+    return float(v[max(0, i - 2):i + 3].mean())
+
+
+def _prior_drop(hi: np.ndarray, lo_min: float, upto: int) -> float:
+    """패턴 시작 전 120봉 고점 대비 바닥까지 하락률"""
+    top = hi[max(0, upto - 120):upto + 1].max()
+    return lo_min / top - 1
+
+
+def double_bottom(h: pd.DataFrame, look: int = 160, within: int = 1) -> dict | None:
+    """쌍바닥 (Bulkowski 기준을 좁혀 적용)
+    - 바닥 전 120봉 고점 대비 30% 이상 하락, 두 저점 높이 차 ±4%, 간격 15~80봉
+    - 넥라인(두 저점 사이 고점)이 바닥보다 12% 이상 위
+    - 두 번째 저점 부근 거래량 < 첫 번째 저점 부근 거래량 (매도 압력 감소)
+    - 최근 within일 안에 거래량 실어(20일 평균 1.5배↑) 넥라인 종가 돌파"""
+    g = h.tail(look + 120)
     lo, hi, c, v = (g[k].values.astype(float) for k in ("저가", "고가", "종가", "거래량"))
-    lows, _ = _pivots(lo, hi)
+    lows, _ = _pivots(lo, hi, w=7)
     best = None
     for a in range(len(lows)):
         for b in range(a + 1, len(lows)):
             i, j = lows[a], lows[b]
-            if j - i < 10 or j > len(c) - 3:
+            if not (15 <= j - i <= 80) or j > len(c) - 3 or i < 120:
                 continue
             l1, l2 = lo[i], lo[j]
             if abs(l2 / l1 - 1) > 0.04:
                 continue
+            low = min(l1, l2)
             neck = hi[i:j + 1].max()
-            if neck < max(l1, l2) * 1.08:
+            if neck < low * 1.12 or _prior_drop(hi, low, i) > -0.30:
                 continue
-            k = _breakout(c, v, neck)
+            if _vol_around(v, j) >= _vol_around(v, i):
+                continue
+            k = _breakout(c, v, neck, within)
             if k is None or k <= j:
                 continue
-            low = min(l1, l2)
             best = {"패턴": "쌍바닥", "저점1일": g.index[i].strftime("%Y%m%d"), "저점2일": g.index[j].strftime("%Y%m%d"),
                     "넥라인": round(neck), "돌파일": g.index[k].strftime("%Y%m%d"),
-                    "손절": round(max(l2 * 0.98, neck * 0.95)), "목표": round(neck + (neck - low)),
-                    "패턴높이": round(float(neck / low - 1), 4)}
+                    "손절": round(max(l2 * 0.98, neck * 0.93)), "목표": round(neck + (neck - low)),
+                    "되돌림진입": round(neck * 1.02), "패턴높이": round(float(neck / low - 1), 4)}
     return best
 
 
-def inverse_hs(h: pd.DataFrame, look: int = 150) -> dict | None:
-    g = h.tail(look)
+def inverse_hs(h: pd.DataFrame, look: int = 180, within: int = 1) -> dict | None:
+    """역헤드앤숄더: 머리가 양 어깨보다 5% 이상 낮고 어깨끼리 ±6%, 바닥 전 30% 이상 하락,
+    오른어깨 거래량 < 머리 거래량, 넥라인이 머리보다 12% 이상 위, 거래량 실어 넥라인 돌파"""
+    g = h.tail(look + 120)
     lo, hi, c, v = (g[k].values.astype(float) for k in ("저가", "고가", "종가", "거래량"))
-    lows, _ = _pivots(lo, hi)
+    lows, _ = _pivots(lo, hi, w=7)
     best = None
     for a in range(len(lows) - 2):
         ls, hd, rs = lows[a], lows[a + 1], lows[a + 2]
-        if hd - ls < 5 or rs - hd < 5 or rs > len(c) - 3:
+        if hd - ls < 8 or rs - hd < 8 or rs - ls > 120 or rs > len(c) - 3 or ls < 120:
             continue
         L, H, R = lo[ls], lo[hd], lo[rs]
-        if not (H < L * 0.97 and H < R * 0.97 and abs(R / L - 1) <= 0.06):
+        if not (H < L * 0.95 and H < R * 0.95 and abs(R / L - 1) <= 0.06):
+            continue
+        if _prior_drop(hi, H, ls) > -0.30 or _vol_around(v, rs) >= _vol_around(v, hd):
             continue
         neck = max(hi[ls:hd + 1].max(), hi[hd:rs + 1].max())
-        k = _breakout(c, v, neck)
+        if neck < H * 1.12:
+            continue
+        k = _breakout(c, v, neck, within)
         if k is None or k <= rs:
             continue
         best = {"패턴": "역헤드앤숄더", "왼어깨일": g.index[ls].strftime("%Y%m%d"), "머리일": g.index[hd].strftime("%Y%m%d"),
                 "오른어깨일": g.index[rs].strftime("%Y%m%d"), "넥라인": round(neck), "돌파일": g.index[k].strftime("%Y%m%d"),
-                "손절": round(max(R * 0.98, neck * 0.95)), "목표": round(neck + (neck - H)),
-                "패턴높이": round(float(neck / H - 1), 4)}
+                "손절": round(max(R * 0.98, neck * 0.93)), "목표": round(neck + (neck - H)),
+                "되돌림진입": round(neck * 1.02), "패턴높이": round(float(neck / H - 1), 4)}
     return best
 
 
@@ -113,11 +136,11 @@ def shot_base(h: pd.DataFrame, cfg) -> dict | None:
             "손절": round(max(base_lo, mid) * 0.98), "목표": round(float(sm["슈팅후고점"])), "박스상단": round(float(last["고가"].max()))}
 
 
-def bottom_patterns(h: pd.DataFrame, cfg) -> dict:
+def bottom_patterns(h: pd.DataFrame, cfg, within: int = 1) -> dict:
     out = {}
     for key, fn in (("dbl", double_bottom), ("ihs", inverse_hs)):
         try:
-            r = fn(h)
+            r = fn(h, within=within)
         except Exception:  # noqa: BLE001
             r = None
         if r:
@@ -131,13 +154,17 @@ def bottom_patterns(h: pd.DataFrame, cfg) -> dict:
     return out
 
 
-def levels(p: dict, close: float) -> dict:
-    """패턴 레벨 → 진입·손절·목표·손익비 (진입 = 현재 종가)"""
-    stop = max(float(p["손절"]), close * 0.92)                 # 오닐 -8% 한도
+def levels(p: dict, close: float, mode: str = "breakout") -> dict:
+    """패턴 레벨 → 진입·손절·목표·손익비
+    mode='breakout': 돌파 종가 진입 / mode='throwback': 넥라인 +2%까지 되돌림(눌림) 대기 진입"""
+    entry = float(p["되돌림진입"]) if mode == "throwback" and p.get("되돌림진입") else close
+    stop = max(float(p["손절"]), entry * 0.92)                 # 오닐 -8% 한도
     tgt = float(p["목표"])
-    rr = round((tgt - close) / (close - stop), 2) if close > stop and tgt > close else None
-    return {"진입참고": round(close), "무효화": round(stop), "1차저항": round(tgt),
-            "손익비_진입참고": rr, "손익비_현재가": rr,
+    rr = round((tgt - entry) / (entry - stop), 2) if entry > stop and tgt > entry else None
+    return {"진입참고": round(entry), "무효화": round(stop), "1차저항": round(tgt),
+            "손익비_진입참고": rr, "손익비_현재가": round((tgt - close) / (close - stop), 2) if close > stop and tgt > close else None,
             "손익비_판정": "목표 없음" if rr is None else "양호" if rr >= 2 else "보통" if rr >= 1.5 else "미달",
-            "손익비_통과": bool(rr and rr >= 1.5), "손절근거": f"{p['패턴']} 무효화(넥라인 -5% 또는 마지막 저점 -2% 중 높은 값)" if p["패턴"] != "슈팅 후 바닥 다짐" else "바닥 다짐 박스 하단·중심값 -2%",
-            "목표근거": f"{p['패턴']} 측정 목표(패턴 높이)"}
+            "손익비_통과": bool(rr and rr >= 1.5),
+            "손절근거": "넥라인 -7% 또는 마지막 저점 -2% 중 높은 값" if p["패턴"] != "슈팅 후 바닥 다짐" else "바닥 다짐 박스 하단·중심값 -2%",
+            "목표근거": f"{p['패턴']} 측정 목표(패턴 높이)",
+            "진입방식": "넥라인 되돌림(눌림) 대기" if mode == "throwback" and p.get("되돌림진입") else "돌파 확인 후"}

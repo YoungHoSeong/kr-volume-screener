@@ -185,22 +185,21 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
             "shot": (lambda r: S.shot_reject(r, cfg), S.score_shot),
         }
         lv_cache = None
-        if t in pre["bottom"]:                                   # 바닥 패턴 (쌍바닥·역헤드앤숄더·슈팅 후 바닥 다짐)
+        if t in pre["bottom"]:                                   # 바닥 패턴: 돌파 당일 신호만 (within=1)
             try:
                 import patterns as PT
-                bp = PT.bottom_patterns(hh, cfg)
+                bp = PT.bottom_patterns(hh, cfg, within=1)
             except Exception:  # noqa: BLE001
                 bp = {}
-            if bp:
-                cands = sorted(((PT.levels(p, row["종가"]), p) for p in bp.values()),
-                               key=lambda x: (not x[0]["손익비_통과"], -(x[0]["손익비_진입참고"] or -9)))
-                blv, bpp = cands[0]
-                out.append({"날짜": d, "전략": "bottom", "종목코드": t, "종목명": row["종목명"], "시장": row["시장"],
-                            "총점": 50, "신호종가": row["종가"], "손절가": float(blv["무효화"]),
-                            "패턴": " · ".join(x["패턴"] for x in bp.values()),
-                            "계획_진입": float(blv["진입참고"]), "계획_손절": float(blv["무효화"]),
-                            "계획_목표": float(blv["1차저항"]), "계획_손익비": blv["손익비_진입참고"],
-                            "계획_통과": bool(blv["손익비_통과"]), **flags})
+            for pk, p in bp.items():
+                modes = [("bottom", "breakout"), ("bottom_tb", "throwback")] if pk in ("dbl", "ihs") else [("base", "breakout")]
+                for skey, mode in modes:
+                    blv = PT.levels(p, row["종가"], mode)
+                    out.append({"날짜": d, "전략": skey, "종목코드": t, "종목명": row["종목명"], "시장": row["시장"],
+                                "총점": 50, "신호종가": row["종가"], "손절가": float(blv["무효화"]), "패턴": p["패턴"],
+                                "계획_진입": float(blv["진입참고"]), "계획_손절": float(blv["무효화"]),
+                                "계획_목표": float(blv["1차저항"]), "계획_손익비": blv["손익비_진입참고"],
+                                "계획_통과": bool(blv["손익비_통과"]), **flags})
         for key, (rej, sc) in checks.items():
             if t not in pre[key]:
                 continue
@@ -417,7 +416,7 @@ from regime import REGIME_PLAYBOOK, market_regime  # noqa: E402
 
 def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, exclude: tuple = (),
                   only: tuple | None = None, mkt_ma: int | None = None, exits: dict | None = None,
-                  regime: bool = False,
+                  regime: bool = False, rr_gate: bool = True,
                   capital: float = 1_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -426,8 +425,8 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
     - 자금: 시작 1,000만원, 신규 매수마다 평가금액의 10%, 최대 10종목, 같은 종목 중복 보유 없음
     - 하루 후보가 남는 슬롯보다 많으면 총점 높은 순"""
     exits = exits or {}
-    cand = sig[(sig["날짜"].isin(days)) & (sig["계획_통과"].fillna(False).astype(bool))
-               & (~sig["전략"].isin(exclude)) & sig["계획_목표"].notna()].copy()
+    gate = sig["계획_통과"].fillna(False).astype(bool) if rr_gate else pd.Series(True, index=sig.index)
+    cand = sig[(sig["날짜"].isin(days)) & gate & (~sig["전략"].isin(exclude)) & sig["계획_목표"].notna()].copy()
     if only:
         cand = cand[cand["전략"].isin(only)]
     reg = {m: market_regime(ib) for m, ib in idx.items()} if regime else {}
@@ -824,7 +823,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         "기준선": {f"{n}일": round(float(v.mean()), 4) if len(v) else None for n, v in base_ret.items()},
         "전략": {},
     }
-    for key in ("surge", "quiet", "dryup", "reversal", "pullback", "shot", "bottom"):
+    for key in ("surge", "quiet", "dryup", "reversal", "pullback", "shot", "bottom", "bottom_tb", "base"):
         sub = res[res["전략"] == key] if not res.empty else res
         st = stats(sub)
         if len(sub):
@@ -855,15 +854,21 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         allsig = pd.DataFrame(sigs)
         TWO = ("pullback", "dryup")
         EX = {"pullback": {"mode": "trail", "hold": 40}, "dryup": {"mode": "target", "hold": 5}}
-        scen = [("1 지금 규칙", {"exclude": ("bottom",)}), ("2 슈팅 제외", {"exclude": ("shot", "bottom")}),
+        NB = ("bottom", "bottom_tb", "base")
+        scen = [("1 지금 규칙", {"exclude": NB}), ("2 슈팅 제외", {"exclude": ("shot",) + NB}),
                 ("3 눌림목+고갈후증가", {"only": TWO}),
                 ("4 3번+시장필터", {"only": TWO, "mkt_ma": 60}),
                 ("5 4번+전략별 청산", {"only": TWO, "mkt_ma": 60, "exits": EX}),
                 ("6 5번(시장필터 20일선)", {"only": TWO, "mkt_ma": 20, "exits": EX}),
                 ("7 국면별 대응(눌림목+고갈후증가)", {"only": TWO, "regime": True}),
-                ("8 국면별 대응(슈팅 제외 전체)", {"exclude": ("shot", "bottom"), "regime": True}),
-                ("9 8번 + 바닥 패턴", {"exclude": ("shot",), "regime": True}),
-                ("10 바닥 패턴만(국면별 대응)", {"only": ("bottom",), "regime": True})]
+                ("8 국면별 대응(슈팅 제외 전체)", {"exclude": ("shot",) + NB, "regime": True}),
+                ("9 쌍바닥·역H&S 돌파 진입", {"only": ("bottom",), "regime": True, "rr_gate": False}),
+                ("10 쌍바닥·역H&S 넥라인 눌림 진입", {"only": ("bottom_tb",), "regime": True, "rr_gate": False}),
+                ("11 슈팅 후 바닥 다짐", {"only": ("base",), "regime": True, "rr_gate": False}),
+                ("9-1 돌파 진입(국면 무관)", {"only": ("bottom",), "rr_gate": False}),
+                ("10-1 넥라인 눌림 진입(국면 무관)", {"only": ("bottom_tb",), "rr_gate": False}),
+                ("11-1 바닥 다짐(국면 무관)", {"only": ("base",), "rr_gate": False}),
+                ("12 8번 + 넥라인 눌림 진입", {"exclude": ("shot", "bottom", "base"), "regime": True})]
         # 코스피 종가 고점을 기준으로 '하락 전 6개월(상승장)'과 '고점 이후(하락장)'로 나눈다
         kc = idx["KOSPI"]["종가"].astype(float)
         kc = kc[(kc.index >= pd.Timestamp(test_days[0])) & (kc.index <= pd.Timestamp(test_days[-1]))]
@@ -888,7 +893,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
             log(f"  {wname} 지수: KOSPI {k.get('KOSPI_같은기간')} KOSDAQ {k.get('KOSDAQ_같은기간')}")
         summary["포트폴리오_6개월"] = {}
         trades_all = []
-        for label, excl in (("전체 전략", ("bottom",)), ("바닥 슈팅 제외", ("shot", "bottom"))):
+        for label, excl in (("전체 전략", ("bottom", "bottom_tb", "base")), ("바닥 슈팅 제외", ("shot", "bottom", "bottom_tb", "base"))):
             o, tr = portfolio_sim(allsig, hist, idx, sim_days, exclude=excl)
             summary["포트폴리오_6개월"][label] = o
             if len(tr):
