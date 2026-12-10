@@ -427,7 +427,7 @@ from regime import REGIME_PLAYBOOK, market_regime  # noqa: E402
 def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, exclude: tuple = (),
                   only: tuple | None = None, mkt_ma: int | None = None, exits: dict | None = None,
                   regime: bool = False, rr_gate: bool = True, min_rs: int | None = None, leaders_only: bool = False,
-                  capital: float = 1_000_000, slot: float = 0.10, max_pos: int = 10,
+                  capital: float = 10_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
     - 진입: 신호 종가가 진입참고 +3% 위면 10거래일 지정가 대기, 아니면 다음날 시가 (시가가 손절 이하면 취소)

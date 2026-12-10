@@ -1609,7 +1609,8 @@ function renderPortfolioCompare(l, bt) {
   const pc = bt["포트폴리오_비교"]; if (!pc) return;
   const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
   const k = el("div", "card");
-  k.append(el("span", "name", "상승장 vs 하락장 · 대응 방식별 100만원 계좌"));
+  const cap0 = Object.values(Object.values(pc)[0] || {})[0]?.["시작금액"]; const capS = cap0 ? `${Math.round(cap0 / 1e4).toLocaleString("ko-KR")}만원` : "1,000만원";
+  k.append(el("span", "name", `상승장 vs 하락장 · 대응 방식별 ${capS} 계좌`));
   const pk = bt["코스피_고점"];
   if (pk) k.append(el("div", "rr", `코스피 종가 고점 ${fmtD(pk["날짜"])} ${Number(pk["종가"]).toLocaleString()} 기준으로 나눔. 같은 규칙을 두 구간에서 따로 돌려, 양쪽 모두 버티는 방식만 믿을 만합니다.`));
   const pb = bt["국면별_대응"];
@@ -1620,7 +1621,7 @@ function renderPortfolioCompare(l, bt) {
     k.append(el("h3", null, w));
     k.append(el("div", "rr", `코스피 ${P(first["KOSPI_같은기간"])} · 코스닥 ${P(first["KOSDAQ_같은기간"])}` + (dist ? ` · 국면 일수: ${Object.entries(dist).map(([a, b]) => `${a} ${b}일`).join(", ")}` : "")));
     const tb = el("table", "bt"); const hr = el("tr");
-    ["방식", "100만원 →", "수익률", "승률", "매매", "PF", "최대 낙폭"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+    ["방식", `${capS} →`, "수익률", "승률", "매매", "PF", "최대 낙폭"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
     for (const [name, o] of Object.entries(rows)) {
       const tr = el("tr");
       [name, `${Math.round(o["최종평가"]).toLocaleString()}원`, P(o["누적수익률"]), o["승률"] == null ? "-" : Math.round(o["승률"] * 100) + "%",
@@ -1638,8 +1639,8 @@ function renderPortfolio(l, bt) {
   const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
   const W = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${Math.round(x).toLocaleString()}원`;
   const k = el("div", "card");
-  k.append(el("span", "name", "100만원으로 6개월 따라 했다면"));
   const any = Object.values(pf)[0] || {};
+  k.append(el("span", "name", `${any["시작금액"] ? Math.round(any["시작금액"] / 1e4).toLocaleString("ko-KR") + "만원" : "1,000만원"}으로 6개월 따라 했다면`));
   k.append(el("div", "rr", `${fmtD(any["기간"]?.[0])} ~ ${fmtD(any["기간"]?.[1])} · 매일 손익비 통과 종목을 우리 규칙(진입·손절·1차 저항·20일)대로 매매 · ${any["가정"] || ""} · 수수료·세금·슬리피지 반영`));
   const tb = el("table", "bt"); const hr = el("tr");
   ["시나리오", "최종 평가", "손익", "수익률", "승률", "매매", "목표/손절/만료", "최대 낙폭", "PF", "코스피·코스닥"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
