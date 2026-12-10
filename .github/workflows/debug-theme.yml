@@ -15,9 +15,11 @@ jobs:
           t=r.content.decode("utf-8","replace")
           print([m for m in re.findall(r'href="([^"]*theme[^"]*)"', t)][:8])
           print("title", re.findall(r'<title>(.*?)</title>', t)[:1])
-          for u in ["https://m.stock.naver.com/api/stocks/theme?page=1&pageSize=5",
-                    "https://m.stock.naver.com/front-api/v1/marketIndex/theme?page=1&pageSize=5"]:
-              try:
-                  x=requests.get(u,headers=UA,timeout=15); print(u, x.status_code, x.text[:300].replace("\n"," "))
-              except Exception as e: print(u, e)
+          for u in ["https://m.stock.naver.com/api/stocks/theme?page=1&pageSize=100",
+                    "https://m.stock.naver.com/api/stocks/theme/566?page=1&pageSize=100"]:
+              x=requests.get(u,headers=UA,timeout=15); j=x.json()
+              print(u, x.status_code, list(j.keys()) if isinstance(j,dict) else type(j))
+              for k,v in (j.items() if isinstance(j,dict) else []):
+                  if isinstance(v,list) and v: print(" ", k, len(v), {kk:v[0][kk] for kk in list(v[0])[:8]})
+                  elif not isinstance(v,list): print(" ", k, str(v)[:80])
           PY
