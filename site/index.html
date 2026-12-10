@@ -674,10 +674,10 @@ function renderLeadersThemes(l, day) {
   l.append(k2);
 }
 
-// 포지션 크기: 시드 × 1회 손실 한도(2%) ÷ 1주당 손실폭, 종목당 비중 상한(국면별 10/7/5%)
+// 포지션 크기: 시드 × 1회 손실 한도(2%) ÷ 1주당 손실폭, 종목당 비중 상한(국면별 20/15/10%), 최대 6종목
 const acct = { get() { try { return Number(localStorage.getItem("krvs_acct")) || 10000000; } catch (e) { return 10000000; } },
   set(v) { try { localStorage.setItem("krvs_acct", String(v)); } catch (e) { /* 저장 불가 환경 */ } } };
-const SLOT = { "상승장": 0.10, "횡보장": 0.07, "하락장": 0.05 };
+const SLOT = { "상승장": 0.20, "횡보장": 0.15, "하락장": 0.10 };   // 집중 운용: 최대 6종목
 const SPLIT_MIN = 200000;   // 분할 1회분 최소 금액
 const won = (x) => `${Math.round(x).toLocaleString("ko-KR")}원`;
 const man = (x) => `${Math.round(x / 1e4).toLocaleString("ko-KR")}만원`;
@@ -749,7 +749,7 @@ function acctInput() {
   inp.style.cssText = "font:inherit;font-size:15px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:140px";
   inp.setAttribute("aria-label", "시드 금액(원)");
   inp.addEventListener("change", () => { const v = Number(inp.value.replace(/[^0-9]/g, "")); if (v > 0) { acct.set(v); render(); } });
-  w.append(inp); w.append(el("span", null, "원 · 1회 손실 한도 2%, 국면별 비중 상한(10·7·5%)으로 분할 매수·매도 수량을 계산합니다"));
+  w.append(inp); w.append(el("span", null, "원 · 최대 6종목 집중, 1종목 손실 한도 2%, 종목당 최대 상승장 20%·횡보장 15%·하락장 10%로 수량을 계산합니다"));
   return w;
 }
 

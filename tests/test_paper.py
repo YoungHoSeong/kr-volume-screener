@@ -24,9 +24,9 @@ orders = pd.DataFrame([order("A")])
 led, cur = P.replay(orders, {"A": bars(pre + [100, 104, 111])}, cal, pb)
 r = led.iloc[0]
 assert r["상태"] == "청산" and r["청산사유"] == "목표", r.to_dict()
-assert r["수량"] == 7000, r["수량"]                # 1천만 × 7% = 70만원 → 7,000주 (위험 2% 한도 40,000주보다 작음)
+assert r["수량"] == 15000, r["수량"]               # 1천만 × 15% = 150만원 → 15,000주 (위험 2% 한도 40,000주보다 작음)
 assert abs(r["수익률"] - (111 * 0.997 / 100 - 1)) < 1e-4   # 갭으로 목표 위 시가 → 시가 청산
-assert cur["총자산"].iloc[-1] == round(10_000_000 + 7000 * (111 * 0.997 - 100))
+assert cur["총자산"].iloc[-1] == round(10_000_000 + 15000 * (111 * 0.997 - 100))
 # 2) 손절
 led, _ = P.replay(pd.DataFrame([order("B")]), {"B": bars(pre + [100, 97, 94])}, cal, pb)
 assert led.iloc[0]["청산사유"].startswith("손절") and led.iloc[0]["손익금액"] < 0, led.iloc[0].to_dict()
@@ -34,7 +34,7 @@ assert led.iloc[0]["청산사유"].startswith("손절") and led.iloc[0]["손익�
 led, _ = P.replay(pd.DataFrame([order("C", 국면="하락장")]), {"C": bars(pre + [100, 102])}, cal, pb)
 assert led.iloc[0]["상태"] == "건너뜀", led.iloc[0].to_dict()
 led, _ = P.replay(pd.DataFrame([order("C", 국면="하락장")]), {"C": bars(pre + [100, 102])}, cal, P.ACCOUNTS["후보 전부"])
-assert led.iloc[0]["청산사유"] == "기간만료" and led.iloc[0]["수량"] == 5000, led.iloc[0].to_dict()
+assert led.iloc[0]["청산사유"] == "기간만료" and led.iloc[0]["수량"] == 10000, led.iloc[0].to_dict()
 # 4) 지정가 대기 미체결
 led, _ = P.replay(pd.DataFrame([order("D", 신호종가=110.0, 진입상태="눌림 대기")]), {"D": bars(pre + [110] * 20)}, cal, pb)
 assert led.iloc[0]["상태"] == "미체결", led.iloc[0].to_dict()

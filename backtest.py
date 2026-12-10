@@ -421,13 +421,20 @@ def monthly(eq: pd.Series, capital: float) -> dict:
     return {m: round(float(me[m] / prev[m] - 1), 4) for m in me.index}
 
 
-from regime import REGIME_PLAYBOOK, market_regime  # noqa: E402
+from regime import REGIME_PLAYBOOK, market_regime, MAX_POS, RISK_PER_TRADE, SPREAD_SLOTS  # noqa: E402
+
+
+def _slot_text(regime: bool, slots: dict | None, slot: float) -> str:
+    if not regime:
+        return f"종목당 평가금액의 {slot:.0%}"
+    sl = slots or {k: v["slot"] for k, v in REGIME_PLAYBOOK.items() if v}
+    return "종목당 최대 " + "·".join(f"{k} {v:.0%}" for k, v in sl.items())
 
 
 def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, exclude: tuple = (),
                   only: tuple | None = None, mkt_ma: int | None = None, exits: dict | None = None,
                   regime: bool = False, rr_gate: bool = True, min_rs: int | None = None, leaders_only: bool = False,
-                  split: bool = False,
+                  split: bool = False, slots: dict | None = None, risk: float | None = None,
                   capital: float = 10_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -489,6 +496,8 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                 if fill <= o["손절"] or (o["목표"] and fill >= o["목표"]) or len(pos) >= max_pos:
                     continue
                 amt = min(cash, equity(d) * o.get("비중", slot))
+                if risk:                                         # 한 종목 손절 손실 ≤ 총자산 × risk
+                    amt = min(amt, equity(d) * risk / (fill - o["손절"]) * fill)
                 q = int(amt // fill)
                 if q <= 0:
                     continue
@@ -575,7 +584,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                 pend[t] = {"신호일": d, "종목명": s["종목명"], "전략": s["전략"], "진입": float(s["계획_진입"]),
                            "손절": float(s["계획_손절"]), "목표": float(s["계획_목표"]),
                            "방식": "지정가" if wait_mode else "시가", "만료": i + (wait if wait_mode else 1),
-                           "국면": rg, **({"청산규칙": REGIME_PLAYBOOK[rg], "비중": REGIME_PLAYBOOK[rg]["slot"]} if rg else {})}
+                           "국면": rg, **({"청산규칙": REGIME_PLAYBOOK[rg], "비중": (slots or {}).get(rg, REGIME_PLAYBOOK[rg]["slot"])} if rg else {})}
         curve.append((d, equity(d)))
 
     last = cal[-1]
@@ -590,7 +599,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
     out = {"기간": [cal[0], last], "시작금액": capital, "최종평가": round(float(eq.iloc[-1])),
            "누적수익률": round(float(eq.iloc[-1] / capital - 1), 4), "손익금액": round(float(eq.iloc[-1] - capital)),
            "최대낙폭": round(float((eq / eq.cummax() - 1).min()), 4),
-           "가정": f"시작 {capital / 1e4:,.0f}만원, 종목당 평가금액의 {slot:.0%}, 최대 {max_pos}종목, 왕복 비용 {COST_ROUNDTRIP:.1%}"}
+           "가정": f"시작 {capital / 1e4:,.0f}만원, {_slot_text(regime, slots, slot)}" + (f", 1종목 손실 ≤ {risk:.0%}" if risk else "") + f", 최대 {max_pos}종목, 왕복 비용 {COST_ROUNDTRIP:.1%}"}
     for mkt, ib in idx.items():
         try:
             a = float(ib.loc[pd.Timestamp(cal[0]):, "종가"].iloc[0]); b = float(ib.loc[:pd.Timestamp(last), "종가"].iloc[-1])
@@ -906,20 +915,23 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
                 ("4 3번+시장필터", {"only": TWO, "mkt_ma": 60}),
                 ("5 4번+전략별 청산", {"only": TWO, "mkt_ma": 60, "exits": EX}),
                 ("6 5번(시장필터 20일선)", {"only": TWO, "mkt_ma": 20, "exits": EX}),
-                ("7 국면별 대응(눌림목+고갈후증가)", {"only": TWO, "regime": True}),
-                ("8 국면별 대응(슈팅 제외 전체)", {"exclude": ("shot",) + NB, "regime": True}),
-                ("8-분할 8번 + 분할 매수·매도", {"exclude": ("shot",) + NB, "regime": True, "split": True}),
-                ("7-분할 7번 + 분할 매수·매도", {"only": TWO, "regime": True, "split": True}),
-                ("9 쌍바닥·역H&S 돌파 진입", {"only": ("bottom",), "regime": True, "rr_gate": False}),
-                ("10 쌍바닥·역H&S 넥라인 눌림 진입", {"only": ("bottom_tb",), "regime": True, "rr_gate": False}),
-                ("11 슈팅 후 바닥 다짐", {"only": ("base",), "regime": True, "rr_gate": False}),
+                ("7 국면별 대응(눌림목+고갈후증가)", {"only": TWO, "regime": True, "slots": SPREAD_SLOTS}),
+                ("8 국면별 대응(슈팅 제외 전체)", {"exclude": ("shot",) + NB, "regime": True, "slots": SPREAD_SLOTS}),
+                ("8-분할 8번 + 분할 매수·매도", {"exclude": ("shot",) + NB, "regime": True, "split": True, "slots": SPREAD_SLOTS}),
+                ("8-집중 8번 + 6종목 집중(20·15%, 손실 2%)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE}),
+                ("8-집중분할 8-집중 + 분할 매수·매도", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "split": True}),
+                ("7-집중 7번 + 6종목 집중", {"only": TWO, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE}),
+                ("7-분할 7번 + 분할 매수·매도", {"only": TWO, "regime": True, "split": True, "slots": SPREAD_SLOTS}),
+                ("9 쌍바닥·역H&S 돌파 진입", {"only": ("bottom",), "regime": True, "slots": SPREAD_SLOTS, "rr_gate": False}),
+                ("10 쌍바닥·역H&S 넥라인 눌림 진입", {"only": ("bottom_tb",), "regime": True, "slots": SPREAD_SLOTS, "rr_gate": False}),
+                ("11 슈팅 후 바닥 다짐", {"only": ("base",), "regime": True, "slots": SPREAD_SLOTS, "rr_gate": False}),
                 ("9-1 돌파 진입(국면 무관)", {"only": ("bottom",), "rr_gate": False}),
                 ("10-1 넥라인 눌림 진입(국면 무관)", {"only": ("bottom_tb",), "rr_gate": False}),
                 ("11-1 바닥 다짐(국면 무관)", {"only": ("base",), "rr_gate": False}),
-                ("12 8번 + 넥라인 눌림 진입", {"exclude": ("shot", "bottom", "base"), "regime": True}),
-                ("13 8번 + RS 70 이상만", {"exclude": ("shot",) + NB, "regime": True, "min_rs": 70}),
-                ("14 8번 + 주도주만", {"exclude": ("shot",) + NB, "regime": True, "leaders_only": True}),
-                ("15 7번 + RS 70 이상만", {"only": TWO, "regime": True, "min_rs": 70})]
+                ("12 8번 + 넥라인 눌림 진입", {"exclude": ("shot", "bottom", "base"), "regime": True, "slots": SPREAD_SLOTS}),
+                ("13 8번 + RS 70 이상만", {"exclude": ("shot",) + NB, "regime": True, "slots": SPREAD_SLOTS, "min_rs": 70}),
+                ("14 8번 + 주도주만", {"exclude": ("shot",) + NB, "regime": True, "slots": SPREAD_SLOTS, "leaders_only": True}),
+                ("15 7번 + RS 70 이상만", {"only": TWO, "regime": True, "slots": SPREAD_SLOTS, "min_rs": 70})]
         # 코스피 종가 고점을 기준으로 '하락 전 6개월(상승장)'과 '고점 이후(하락장)'로 나눈다
         kc = idx["KOSPI"]["종가"].astype(float)
         kc = kc[(kc.index >= pd.Timestamp(test_days[0])) & (kc.index <= pd.Timestamp(test_days[-1]))]
