@@ -678,6 +678,7 @@ function renderLeadersThemes(l, day) {
 
 // 포지션 크기: 시드 × 1회 손실 한도(2%) ÷ 1주당 손실폭, 종목당 비중 상한(국면별 20/15/10%), 최대 6종목
 const acct = { get() { try { return Number(localStorage.getItem("krvs_acct")) || 10000000; } catch (e) { return 10000000; } },
+  isSet() { try { return !!localStorage.getItem("krvs_acct"); } catch (e) { return false; } },
   set(v) { try { localStorage.setItem("krvs_acct", String(v)); } catch (e) { /* 저장 불가 환경 */ } } };
 const SLOT = { "상승장": 0.20, "횡보장": 0.15, "하락장": 0.10 };   // 집중 운용: 최대 6종목
 const SPLIT_MIN = 200000;   // 분할 1회분 최소 금액
@@ -740,7 +741,9 @@ function holdPlan(h) {
     const tr = el("tr"); tr.append(el("th", a.startsWith("추가") ? "up" : "down", a));
     const td = el("td"); td.append(el("b", null, b)); td.append(el("small", null, d)); tr.append(td); tb.append(tr);
   }
-  const hh = el("div", "plan-h"); hh.append(el("b", null, `분할 대응 · 시드 ${man(A)} 기준`)); box.append(hh);
+  const hh = el("div", "plan-h"); hh.append(el("b", null, `분할 대응 · 시드 ${man(A)} 기준`));
+  hh.append(el("span", null, `이 종목 매수금액 ${won(B * q)} = 시드의 ${(B * q / A * 100).toFixed(1)}% (${h["국면"] || ""} 상한 ${Math.round(slot * 100)}%)${acct.isSet() ? "" : " · 시드를 입력하지 않아 기본값 1,000만원으로 계산했습니다. 위 '시드 금액'에 실제 계좌 금액을 넣으세요"}`));
+  box.append(hh);
   box.append(tb);
   return box;
 }
@@ -1003,6 +1006,7 @@ function render() {
     stat(s, "진입 참고 근처", String(near.length));
     $("list").replaceChildren();
     $("list").append(el("h2", "sect", "보유 종목"));
+    $("list").append(acctInput());
     renderHoldings(null, true);
     $("list").append(el("h2", "sect", "아침 브리핑"));
     renderMorning(null, true);
