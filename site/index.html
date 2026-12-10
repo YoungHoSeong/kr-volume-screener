@@ -177,6 +177,7 @@
 .aijudge{margin-top:10px;padding:10px;border-radius:8px;background:rgba(99,102,241,.08)}.aijudge p{margin:4px 0 0;font-size:13px;line-height:1.55}
 .rules{margin-top:8px;font-size:12px}.rules summary{cursor:pointer;color:var(--muted,#888);padding:4px 0}
 .rtab{width:100%;border-collapse:collapse;margin-top:6px}.rtab th,.rtab td{padding:6px 4px;border-top:1px solid rgba(128,128,128,.2);vertical-align:top;text-align:left}
+.rtab th{white-space:nowrap;font-weight:600}.rtab th.n{text-align:right}
 .rtab td small{display:block;color:var(--muted,#888);margin-top:2px;line-height:1.4}.rtab td.n{white-space:pre;text-align:right;font-variant-numeric:tabular-nums}
 .rrv{display:inline-block;margin-right:6px;padding:1px 6px;border-radius:6px;font-weight:600}.rrv.good{background:rgba(34,197,94,.15);color:#22c55e}.rrv.mid{background:rgba(245,158,11,.15);color:#f59e0b}.rrv.bad{background:rgba(239,68,68,.15);color:#ef4444}
 .card.dim{opacity:.55}
@@ -526,7 +527,7 @@ function renderLeadersThemes(l, day) {
   else if (!ld.length) k.append(el("div", "rr", "조건을 모두 채운 주도주가 없습니다 (하락장에서는 드뭅니다)."));
   else {
     const tb = el("table", "rtab"); const hr = el("tr");
-    ["종목", "RS", "52주 고점", "20일", "테마"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+    [["종목", null], ["RS", "n"], ["52주 고점 대비", "n"], ["20일", "n"], ["테마", null]].forEach(([h, c]) => hr.append(el("th", c, h))); tb.append(hr);
     for (const r of ld.slice(0, 30)) {
       const tr = el("tr");
       const c1 = el("td"); c1.append(el("b", null, r["종목명"])); c1.append(el("small", null, `${r["종목코드"]} · ${r["시장"]}${r["업종"] ? " · " + r["업종"] : ""}`)); tr.append(c1);
@@ -546,7 +547,7 @@ function renderLeadersThemes(l, day) {
   if (!th.length) k2.append(el("div", "rr", day.themes ? "테마 정보를 가져오지 못했습니다." : "이 날짜에는 테마 분석이 없습니다."));
   else {
     const tb = el("table", "rtab"); const hr = el("tr");
-    ["테마", "5일 / 20일", "거래대금", "대장주"].forEach((h) => hr.append(el("th", null, h))); tb.append(hr);
+    [["테마", null], ["5일 / 20일", "n"], ["거래대금", "n"], ["대장주", null]].forEach(([h, c]) => hr.append(el("th", c, h))); tb.append(hr);
     for (const r of th.slice(0, 20)) {
       const tr = el("tr");
       const c1 = el("td"); c1.append(el("b", null, r["테마"])); c1.append(el("small", null, `${r["종목수"]}종목 · 주도주 ${r["주도주수"]} · 오늘 ${P(r["등락_1일"])}`)); tr.append(c1);
