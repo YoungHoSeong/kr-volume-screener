@@ -1,0 +1,18 @@
+name: debug-theme
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          python3 - <<'PY'
+          import re, requests
+          UA={"User-Agent":"Mozilla/5.0"}
+          r=requests.get("https://finance.naver.com/sise/theme.naver?&page=1",headers=UA,timeout=15)
+          print("status",r.status_code,"len",len(r.content),"enc",r.encoding)
+          t=r.content.decode("euc-kr","replace")
+          for m in re.findall(r'<a[^>]*sise_group_detail[^>]*>.{0,40}', t)[:3]: print(repr(m))
+          print("count", len(re.findall(r'sise_group_detail', t)))
+          PY
