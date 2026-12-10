@@ -75,6 +75,14 @@
   .regime .rg-do { grid-column: 1 / -1; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink); line-height: 1.6; }
   .regimes { display: grid; grid-template-columns: 1fr; gap: 0; }
   .pp-intro { margin-top: 0; }
+  .plan { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); }
+  .plan-h b { display: block; font-size: 15px; } .plan-h span { display: block; font-size: 12px; color: var(--sub); margin-top: 2px; line-height: 1.5; }
+  .plan-t { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+  .plan-t th, .plan-t td { padding: 8px 0; border-top: 1px solid var(--line); vertical-align: top; text-align: left; }
+  .plan-t th { width: 52px; white-space: nowrap; font-weight: 700; font-size: 12px; padding-right: 10px; }
+  .plan-t td small { display: block; color: var(--sub); font-size: 12px; line-height: 1.45; margin-top: 2px; }
+  .plan-t td.n { text-align: right; white-space: nowrap; font-weight: 700; padding-left: 10px; }
+  .plan-f { margin-top: 8px; font-size: 12px; color: var(--sub); line-height: 1.5; }
   .pp-seg { display: inline-flex; gap: 4px; padding: 4px; margin-top: 10px; background: var(--soft); border: 1px solid var(--line); border-radius: 10px; }
   .pp-seg button { border: 0; background: none; color: var(--sub); font: inherit; font-size: 13px; font-weight: 600; padding: 7px 14px; border-radius: 7px; cursor: pointer; }
   .pp-seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
@@ -88,7 +96,10 @@
   .pp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin-top: 12px; background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   .pp-grid div { background: var(--card); padding: 10px 12px; } .pp-grid b { display: block; font-size: 16px; } .pp-grid span { font-size: 12px; color: var(--sub); }
   .pp-dl { margin-top: 14px; border: 1px solid var(--line); background: var(--soft); color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; padding: 9px 14px; border-radius: 9px; cursor: pointer; }
-  .regime .rg-tl, .regime .rg-big { grid-column: 1 / -1; margin-top: 10px; }
+  .regime .rg-big, .regime .rg-more { grid-column: 1 / -1; margin-top: 8px; }
+  .regime .rg-tl { margin-top: 8px; }
+  .rg-more summary { font-size: 12px; color: var(--sub); cursor: pointer; }
+  #regime { margin-top: 12px; }
   .rg-cap { font-size: 12px; color: var(--sub); margin-bottom: 4px; }
   .rg-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; gap: 1px; background: var(--line); }
   .rg-bar span { min-width: 2px; } .rg-bar .up { background: var(--up); } .rg-bar .down { background: var(--down); } .rg-bar .flat { background: var(--faint); }
@@ -285,6 +296,7 @@
       <div class="sub"><span id="gen"></span> · <button type="button" class="logout" id="logout">로그아웃</button></div>
     </div>
   </header>
+  <div id="regime"></div>
   <div class="seg" id="seg" role="tablist"></div>
   <select id="date" aria-label="기준일" style="margin-top:12px"></select>
   <div id="warn"></div>
@@ -507,7 +519,7 @@ function card(c, strat) {
       k.append(tg);
     }
     if (c["진입근거"]) k.append(el("div", `zone ${c["진입상태"] === "대기" ? "wait" : c["진입상태"] === "지금 구간" ? "go" : "wait"}`, `진입 자리: ${c["진입근거"]}`));
-    const sz = sizing(E0, S0); if (sz) k.append(sz);
+    const sz = sizing(E0, S0, { t1: T0, t2: c["2차저항"], rg: regimeOf(DATA.days.find((x) => x.date === CUR.date), c["시장"])?.["국면"] }); if (sz) k.append(sz);
     const rrE = E0 && T0 && E0 > S0 ? (T0 - E0) / (E0 - S0) : null, rrC = T0 && C0 > S0 ? (T0 - C0) / (C0 - S0) : null;
     const rv = el("div", "rr", `손익비 = 이익폭 ÷ 손실폭 — 진입 참고가에서 사면 ${rr(rrE)} (+${E0 && T0 ? ((T0 / E0 - 1) * 100).toFixed(1) : "-"}% ÷ ${E0 ? ((1 - S0 / E0) * 100).toFixed(1) : "-"}%) · 지금 가격에서 사면 ${rr(rrC)}${c["손절근거"] ? " · 손절 근거: " + c["손절근거"] : ""}`);
     if (c["진입상태"] && c["슈팅중간값"] != null && !c["진입근거"]) k.append(el("div", String(c["진입상태"]).startsWith("대기") ? "zone wait" : "zone go",
@@ -656,27 +668,80 @@ function renderLeadersThemes(l, day) {
   l.append(k2);
 }
 
-// 포지션 크기: 계좌 금액 × 1회 손실 한도(2%) ÷ 1주당 손실폭, 종목당 비중 상한 10%
-const acct = { get() { try { return Number(localStorage.getItem("krvs_acct")) || 1000000; } catch (e) { return 1000000; } },
+// 포지션 크기: 시드 × 1회 손실 한도(2%) ÷ 1주당 손실폭, 종목당 비중 상한(국면별 10/7/5%)
+const acct = { get() { try { return Number(localStorage.getItem("krvs_acct")) || 10000000; } catch (e) { return 10000000; } },
   set(v) { try { localStorage.setItem("krvs_acct", String(v)); } catch (e) { /* 저장 불가 환경 */ } } };
-function sizing(entry, stop) {
+const SLOT = { "상승장": 0.10, "횡보장": 0.07, "하락장": 0.05 };
+const SPLIT_MIN = 200000;   // 분할 1회분 최소 금액
+const won = (x) => `${Math.round(x).toLocaleString("ko-KR")}원`;
+const man = (x) => `${Math.round(x / 1e4).toLocaleString("ko-KR")}만원`;
+function sizing(entry, stop, o = {}) {
   if (!entry || !stop || entry <= stop) return null;
-  const A = acct.get(), risk = A * 0.02, perShare = entry - stop;
-  const byRisk = Math.floor(risk / perShare), byCap = Math.floor((A * 0.10) / entry), q = Math.min(byRisk, byCap);
-  const d = el("div", "rr");
-  if (q <= 0) { d.textContent = `계좌 ${Math.round(A / 10000).toLocaleString()}만원 기준: 1주 가격이 비중 상한(10%)보다 커서 살 수 없습니다.`; return d; }
-  d.append(el("b", null, "살 수량"));
-  d.append(document.createTextNode(`${q.toLocaleString()}주 · 약 ${Math.round(q * entry).toLocaleString()}원 — 계좌 ${Math.round(A / 10000).toLocaleString()}만원, 손절 시 손실 약 ${Math.round(q * perShare).toLocaleString()}원 (${(q * perShare / A * 100).toFixed(1)}%)${byCap < byRisk ? " · 비중 상한 10% 적용" : ""}`));
-  return d;
+  const A = acct.get(), slot = SLOT[o.rg] ?? 0.10, perShare = entry - stop;
+  const byRisk = Math.floor(A * 0.02 / perShare), byCap = Math.floor((A * slot) / entry), q = Math.min(byRisk, byCap);
+  const box = el("div", "plan");
+  if (q <= 0) { box.append(el("div", "rr", `시드 ${man(A)} 기준: 1주 가격이 비중 상한(${Math.round(slot * 100)}%)보다 커서 살 수 없습니다.`)); return box; }
+  const h = el("div", "plan-h");
+  h.append(el("b", null, `총 ${q.toLocaleString()}주 · 약 ${won(q * entry)}`));
+  h.append(el("span", null, `시드 ${man(A)} · 손절 시 최대 손실 ${won(q * perShare)} (${(q * perShare / A * 100).toFixed(1)}%)${byCap < byRisk ? ` · ${o.rg || ""} 비중 상한 ${Math.round(slot * 100)}%` : ""}`));
+  box.append(h);
+  // 나눌 몫이 너무 작으면(추가분 2주 미만 또는 20만원 미만) 분할은 의미가 없어 한 번에 사고판다
+  const splitOk = q - Math.floor(q * 0.6) >= 2 && (q - Math.floor(q * 0.6)) * entry >= SPLIT_MIN;
+  const q1 = splitOk ? Math.floor(q * 0.6) : q, q2 = q - q1, add = Math.round(entry * 1.03);
+  const half = splitOk ? Math.floor(q / 2) : q, rest = q - half, trail = o.rg === "상승장" || !o.t2;
+  const rows = [
+    ["매수 ①", `${num(entry)}원 (진입 자리)`, `${q1.toLocaleString()}주`, splitOk ? "처음 60%" : "한 번에 매수"],
+    q2 > 0 ? ["매수 ②", `종가 ${num(add)}원 이상`, `${q2.toLocaleString()}주`, "오른 걸 확인하고 추가, 손절을 매수 ① 가격(본전)으로 올림. 내려가면 추가하지 않음"] : null,
+    o.t1 ? ["매도 ①", `${num(o.t1)}원 (1차 저항)`, `${half.toLocaleString()}주`, splitOk ? "절반 익절, 남은 물량 손절을 본전으로" : (o.rg === "상승장" ? "상승장이면 목표 없이 추적 손절로 보유해도 됨" : "한 번에 익절")] : null,
+    o.t1 && rest > 0 ? ["매도 ②", trail ? "추적 손절" : `${num(o.t2)}원 (2차 저항)`, `${rest.toLocaleString()}주`, trail ? "보유 중 최고가 − 3×ATR 아래로 내려오면 정리" : "또는 본전 손절"] : null,
+  ].filter(Boolean);
+  const tb = el("table", "plan-t");
+  for (const [a, b, c, d] of rows) {
+    const tr = el("tr"); tr.append(el("th", a.startsWith("매수") ? "up" : "down", a));
+    const td = el("td"); td.append(el("b", null, b)); td.append(el("small", null, d)); tr.append(td);
+    tr.append(el("td", "n", c)); tb.append(tr);
+  }
+  box.append(tb);
+  if (!splitOk) { box.append(el("div", "plan-f", `시드 ${man(A)}에서는 나눌 몫이 ${q2 > 0 ? "작아" : "작아"} 분할 효과가 거의 없어 한 번에 사고팝니다. 분할은 추가분이 2주·${man(SPLIT_MIN)} 이상일 때 제안합니다.`)); return box; }
+  box.append(el("div", "plan-f", `매수 ①만 산 상태에서 손절되면 손실 ${won(q1 * perShare)} · 매수 ② 뒤에는 손절이 본전이라 손실이 비용 수준으로 줄어듭니다. 분할 규칙은 백테스트로 검증 중입니다.`));
+  return box;
+}
+function holdPlan(h) {
+  if (!h["수량"] || !h["매수가"] || !h["종가"]) return null;
+  const A = acct.get(), slot = SLOT[h["국면"]] ?? 0.10, B = h["매수가"], C = h["종가"], q = h["수량"];
+  const box = el("div", "plan");
+  const lines = [];
+  if (C < B) lines.push(["추가매수", "하지 않음", `평가손실 중이라 물타기 금지. 손절 참고 ${num(h["무효화"])}원 이탈 시 정리`]);
+  else if (h["국면"] === "하락장") lines.push(["추가매수", "하지 않음", "하락장에는 비중을 늘리지 않음"]);
+  else if (C >= B * 1.03 && (h["MA20"] == null || C > h["MA20"])) {
+    const room = Math.max(0, Math.floor((A * slot - q * C) / C));
+    const n = Math.min(Math.round(q * 2 / 3), room);
+    if (room === 0) lines.push(["추가매수", "비중 상한 도달", `시드 ${man(A)}의 ${Math.round(slot * 100)}%(${h["국면"] || ""} 상한)를 이미 채움`]);
+    else if (n < 2 || n * C < SPLIT_MIN) lines.push(["추가매수", "생략", `추가할 몫(${n}주·${won(n * C)})이 작아 분할 효과가 거의 없음`]);
+    else lines.push(["추가매수", `${n.toLocaleString()}주 · 약 ${won(n * C)}`, `매수가 +3% 위, 20일선 위. 추가하면 손절을 매수가 ${num(B)}원(본전)으로 올림`]);
+  } else lines.push(["추가매수", `종가 ${num(B * 1.03)}원 이상일 때`, "매수가 +3% 위에서 20일선 위를 확인하면 추가 (불타기)"]);
+  if (h["1차저항"]) {
+    const half = q >= 2 && Math.floor(q / 2) * C >= SPLIT_MIN ? Math.floor(q / 2) : 0;
+    lines.push(["매도 ①", half > 0 ? `${num(h["1차저항"])}원에서 ${half.toLocaleString()}주` : `${num(h["1차저항"])}원에서 전량`, half > 0 ? "1차 저항 절반 익절, 남은 물량 손절을 매수가로" : (h["익절방식"]?.startsWith("추적") ? "물량이 작아 나누지 않음 · 상승장이면 추적 손절로 계속 보유해도 됨" : "물량이 작아 한 번에 익절")]);
+    if (half > 0) lines.push(["매도 ②", `나머지 ${(q - half).toLocaleString()}주`, "추적 손절(최고가 − 3×ATR) 이탈 시 정리"]);
+  }
+  const tb = el("table", "plan-t");
+  for (const [a, b, d] of lines) {
+    const tr = el("tr"); tr.append(el("th", a.startsWith("추가") ? "up" : "down", a));
+    const td = el("td"); td.append(el("b", null, b)); td.append(el("small", null, d)); tr.append(td); tb.append(tr);
+  }
+  const hh = el("div", "plan-h"); hh.append(el("b", null, `분할 대응 · 시드 ${man(A)} 기준`)); box.append(hh);
+  box.append(tb);
+  return box;
 }
 function acctInput() {
   const w = el("div", "rr pat");
-  w.append(el("b", null, "계좌 금액"));
+  w.append(el("b", null, "시드 금액"));
   const inp = el("input"); inp.type = "text"; inp.inputMode = "numeric"; inp.value = acct.get().toLocaleString();
   inp.style.cssText = "font:inherit;font-size:15px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);width:140px";
-  inp.setAttribute("aria-label", "계좌 금액(원)");
+  inp.setAttribute("aria-label", "시드 금액(원)");
   inp.addEventListener("change", () => { const v = Number(inp.value.replace(/[^0-9]/g, "")); if (v > 0) { acct.set(v); render(); } });
-  w.append(inp); w.append(el("span", null, "원 · 1회 손실 한도 2%, 종목당 최대 10%로 살 수량을 계산합니다"));
+  w.append(inp); w.append(el("span", null, "원 · 1회 손실 한도 2%, 국면별 비중 상한(10·7·5%)으로 분할 매수·매도 수량을 계산합니다"));
   return w;
 }
 
@@ -693,6 +758,12 @@ function regimeBanner(day) {
     d.append(el("div", "rg-name", r["국면"]));
     d.append(el("div", "rg-mkt", (mkt === "KOSPI" ? "코스피" : mkt === "KOSDAQ" ? "코스닥" : mkt) + (r["지속일"] ? ` · ${r["지속일"]}거래일째 (${fmtD(r["시작일"])}부터)` : "")));
     d.append(el("div", "rg-num", `지수 ${Number(r["종가"]).toLocaleString()} · 20일선 ${Math.round(r["MA20"]).toLocaleString()} · 60일선 ${Math.round(r["MA60"]).toLocaleString()} · ADX ${r["ADX"] ?? "-"}`));
+    if (r["큰흐름"]) {
+      const bc = r["큰흐름"] === "장기 상승" ? "up" : r["큰흐름"] === "장기 하락" ? "down" : "flat";
+      d.append(el("div", `rg-chip rg-big ${bc}`, `큰 흐름: ${r["큰흐름"]}${r["52주고점대비"] != null ? ` · 52주 고점 대비 ${r["52주고점대비"]}%` : ""}`));
+    }
+    d.append(el("div", "rg-do", r["대응"]));
+    const more = el("details", "rg-more"); more.append(el("summary", null, "흐름 자세히"));
     if (r["최근흐름"]?.length) {
       const total = r["최근흐름"].reduce((a, b) => a + b["일수"], 0);
       const w = el("div", "rg-tl");
@@ -710,16 +781,10 @@ function regimeBanner(day) {
       w.append(ends);
       const ds = r["최근분포"];
       if (ds) w.append(el("div", "rg-cap", `상승장 ${ds["상승장"]}일 · 횡보장 ${ds["횡보장"]}일 · 하락장 ${ds["하락장"]}일`));
-      d.append(w);
+      more.append(w);
     }
-    if (r["큰흐름"]) {
-      const bc = r["큰흐름"] === "장기 상승" ? "up" : r["큰흐름"] === "장기 하락" ? "down" : "flat";
-      const bt = el("div", "rg-big");
-      bt.append(el("span", `rg-chip ${bc}`, `큰 흐름: ${r["큰흐름"]}`));
-      bt.append(el("span", null, `${r["근거"]} · 200일선 ${Math.round(r["MA200"]).toLocaleString()} · 52주 고점 ${Math.round(r["52주고점"]).toLocaleString()}에서 ${Math.abs(r["52주고점대비"])}% 하락`));
-      d.append(bt);
-    }
-    d.append(el("div", "rg-do", r["대응"]));
+    if (r["큰흐름"]) more.append(el("div", "rr", `${r["근거"]} · 200일선 ${Math.round(r["MA200"]).toLocaleString()} · 52주 고점 ${Math.round(r["52주고점"]).toLocaleString()}`));
+    if (more.childElementCount > 1) d.append(more);
     box.append(d);
   }
   return box;
@@ -892,19 +957,25 @@ function renderSeg() {
   }
 }
 
+function latestRegime() {
+  // 아침 데이터에 국면이 없으면 가장 최근 스크리닝 날짜의 국면을 쓴다
+  const mr = DATA.morning?.["국면"];
+  const latest = [...DATA.days].sort((a, b) => b.date.localeCompare(a.date)).find((x) => x.meta?.["국면"] && Object.keys(x.meta["국면"]).length);
+  return mr && Object.keys(mr).length && (!latest || Object.values(mr)[0]?.["지속일"] || !Object.values(latest.meta["국면"])[0]?.["지속일"]) ? mr : latest?.meta?.["국면"];
+}
+
 function render() {
   const day = DATA.days.find((d) => d.date === CUR.date);
   renderSeg();
+  { // 시장 국면은 화면 전환과 상관없이 탭 위 같은 자리에 둔다 (스크리닝 결과는 선택한 날짜 기준)
+    const dr = CUR.view === "today" ? null : day?.meta?.["국면"];
+    const use = dr && Object.keys(dr).length ? dr : latestRegime();
+    $("regime").replaceChildren(regimeBanner({ meta: { "국면": use } }));
+  }
   const today = CUR.view === "today";
   for (const id of ["date", "nexthint", "tabs", "exclh", "excl"]) $(id)?.classList.toggle("hidden", today);
   if (today) {
     $("warn").replaceChildren();
-    { // 아침 데이터에 국면이 없으면 가장 최근 스크리닝 날짜의 국면을 쓴다
-      const mr = DATA.morning?.["국면"];
-      const latest = [...DATA.days].sort((a, b) => b.date.localeCompare(a.date)).find((x) => x.meta?.["국면"] && Object.keys(x.meta["국면"]).length);
-      const use = mr && Object.keys(mr).length && (!latest || Object.values(mr)[0]?.["지속일"] || !Object.values(latest.meta["국면"])[0]?.["지속일"]) ? mr : latest?.meta?.["국면"];
-      $("warn").append(regimeBanner({ meta: { "국면": use } }));
-    }
     $("desc").textContent = "날짜 선택과 상관없이 최신 기준입니다. 규칙 기반 참고치이며 투자 권유가 아닙니다.";
     const s = $("stats"); s.replaceChildren();
     const hs = DATA.morning?.["보유"] || [], near = DATA.morning?.["진입참고_근처"] || [];
@@ -926,7 +997,7 @@ function render() {
   if (!TABS.some((x) => x.key === CUR.strat)) CUR.strat = BUY().includes(CUR.strat) ? "buy" : (STRATS.find((x) => x.key === CUR.strat && (isStrat(x) || x.watch)) ? "watch" : "buy");
   const m = day.meta;
   if (CUR.strat === "buy" || CUR.strat === "watch") {
-    const w0 = $("warn"); w0.replaceChildren(regimeBanner(day));
+    const w0 = $("warn"); w0.replaceChildren();
     if (m["시장_캘린더_경고"]?.length) w0.append(el("div", "warn", `⚠️ ${m["시장_캘린더_경고"].join(" · ")} — 이벤트성 거래량일 가능성이 있습니다.`));
     renderTabs(day);
     const tb = TABS.find((x) => x.key === CUR.strat);
@@ -1111,6 +1182,7 @@ function renderHoldings(statsBox, append = false) {
       if (ex0["근접저항"]) k.append(lb), lb.after(el("small", "nearres", `바로 위 근접 저항 ${num(ex0["근접저항"])}원 (${pct(ex0["근접저항"] / h["종가"] - 1)}) — 3% 이내라 익절 참고에서는 건너뜀`));
       if (!lb.isConnected) k.append(lb);
       if (h["국면"]) k.append(el("div", `rr regline ${h["국면"] === "하락장" ? "bad" : ""}`, `${h["시장"] || ""} ${h["국면"]} → ${h["익절방식"] || ""}${h["익절방식"]?.startsWith("추적") ? " · 손절 참고가 추적 손절선(최고가−3×ATR)으로 올라갑니다" : ""}`));
+      { const hp = holdPlan(h); if (hp) k.append(hp); }
       const g = el("dl", "grid");
       kv(g, "MA 배열", h["MA배열"] || "-");
       kv(g, "MA20 / MA60", `${num(h["MA20"])} / ${num(h["MA60"])}`);
@@ -1194,7 +1266,7 @@ function renderMorning(statsBox, append = false) {
     lvl("1차 저항", n["1차저항"], n["1차저항"] ? `진입가 대비 ${pct(n["1차저항"] / n["진입참고"] - 1)}` : null);
     k.append(lb);
     if (n["진입근거"]) k.append(el("div", `zone ${n["진입상태"] === "지금 구간" ? "go" : "wait"}`, `진입 자리: ${n["진입근거"]}`));
-    { const sz = sizing(n["진입참고"], n["무효화"]); if (sz) k.append(sz); }
+    { const sz = sizing(n["진입참고"], n["무효화"], { t1: n["1차저항"], t2: n["2차저항"], rg: n["국면"] }); if (sz) k.append(sz); }
     if (n["국면"]) k.append(el("div", `rr regline ${n["국면"] === "하락장" ? "bad" : ""}`, `${n["국면"]} → ${n["대응"] || ""}`));
     if (n["고수조건"]) { const v = verifiedConds(n["전략"]); const tg = el("div", "xtags"); String(n["고수조건"]).split(",").filter(Boolean).forEach((x) => tg.append(el("span", v.includes(x) ? "tag ver" : "tag ok", v.includes(x) ? `${x} ✓검증` : x))); k.append(tg); }
     k.append(el("div", "rr", `${n["손익비_판정"] ? "손익비 " + n["손익비_판정"] + " · " : ""}${n["손절근거"] ? "손절 근거: " + n["손절근거"] + " · " : ""}진입 참고가 기준 손익비 ${n["손익비_진입참고"] == null ? "-" : Number(n["손익비_진입참고"]).toFixed(1) + " : 1"}${n["공시_리스크"] && !String(n["공시_리스크"]).includes("확인 불가") ? " · 공시: " + n["공시_리스크"] : ""}`));
