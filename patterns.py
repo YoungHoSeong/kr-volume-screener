@@ -42,6 +42,14 @@ def _vol_around(v: np.ndarray, i: int) -> float:
     return float(v[max(0, i - 2):i + 3].mean())
 
 
+def _true_bottom(lo: np.ndarray, c: np.ndarray, low: float, i: int) -> bool:
+    """'진짜 바닥' 조건: 저점이 직전 250봉 최저가의 +15% 이내이고, 첫 저점 때 종가가 200일선 아래(장기 하락 국면).
+    상승 추세 중간의 조정(52주 저점에서 이미 크게 오른 종목)은 바닥으로 보지 않는다."""
+    lo52 = lo[max(0, i - 250):i + 1].min()
+    ma200 = c[max(0, i - 199):i + 1].mean() if i >= 199 else None
+    return low <= lo52 * 1.15 and (ma200 is None or c[i] < ma200)
+
+
 def _prior_drop(hi: np.ndarray, lo_min: float, upto: int) -> float:
     """패턴 시작 전 120봉 고점 대비 바닥까지 하락률"""
     top = hi[max(0, upto - 120):upto + 1].max()
@@ -54,7 +62,7 @@ def double_bottom(h: pd.DataFrame, look: int = 160, within: int = 1) -> dict | N
     - 넥라인(두 저점 사이 고점)이 바닥보다 12% 이상 위
     - 두 번째 저점 부근 거래량 < 첫 번째 저점 부근 거래량 (매도 압력 감소)
     - 최근 within일 안에 거래량 실어(20일 평균 1.5배↑) 넥라인 종가 돌파"""
-    g = h.tail(look + 120)
+    g = h.tail(look + 260)
     lo, hi, c, v = (g[k].values.astype(float) for k in ("저가", "고가", "종가", "거래량"))
     lows, _ = _pivots(lo, hi, w=7)
     best = None
@@ -68,7 +76,7 @@ def double_bottom(h: pd.DataFrame, look: int = 160, within: int = 1) -> dict | N
                 continue
             low = min(l1, l2)
             neck = hi[i:j + 1].max()
-            if neck < low * 1.12 or _prior_drop(hi, low, i) > -0.30:
+            if neck < low * 1.12 or _prior_drop(hi, low, i) > -0.30 or not _true_bottom(lo, c, low, j):
                 continue
             if _vol_around(v, j) >= _vol_around(v, i):
                 continue
@@ -85,7 +93,7 @@ def double_bottom(h: pd.DataFrame, look: int = 160, within: int = 1) -> dict | N
 def inverse_hs(h: pd.DataFrame, look: int = 180, within: int = 1) -> dict | None:
     """역헤드앤숄더: 머리가 양 어깨보다 5% 이상 낮고 어깨끼리 ±6%, 바닥 전 30% 이상 하락,
     오른어깨 거래량 < 머리 거래량, 넥라인이 머리보다 12% 이상 위, 거래량 실어 넥라인 돌파"""
-    g = h.tail(look + 120)
+    g = h.tail(look + 260)
     lo, hi, c, v = (g[k].values.astype(float) for k in ("저가", "고가", "종가", "거래량"))
     lows, _ = _pivots(lo, hi, w=7)
     best = None
@@ -96,7 +104,7 @@ def inverse_hs(h: pd.DataFrame, look: int = 180, within: int = 1) -> dict | None
         L, H, R = lo[ls], lo[hd], lo[rs]
         if not (H < L * 0.95 and H < R * 0.95 and abs(R / L - 1) <= 0.06):
             continue
-        if _prior_drop(hi, H, ls) > -0.30 or _vol_around(v, rs) >= _vol_around(v, hd):
+        if _prior_drop(hi, H, ls) > -0.30 or _vol_around(v, rs) >= _vol_around(v, hd) or not _true_bottom(lo, c, H, hd):
             continue
         neck = max(hi[ls:hd + 1].max(), hi[hd:rs + 1].max())
         if neck < H * 1.12:

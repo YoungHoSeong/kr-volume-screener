@@ -675,6 +675,12 @@ function mergedCard(it, day) {
     const rl = el("div", `rr regline ${rg["국면"] === "하락장" ? "bad" : ""}`, `대응(${rg["국면"]}): ${rg["대응"]}`);
     cd.insertBefore(rl, cd.children[2]);
   }
+  const bt0 = it.ents.find((e) => e.key === "bottom");
+  if (bt0 && bt0.c["패턴상세"]) {
+    const d = el("details", "rules"); d.append(el("summary", null, "바닥 패턴 근거 보기"));
+    String(bt0.c["패턴상세"]).split(" / ").forEach((x) => d.append(el("div", "rr", x)));
+    cd.insertBefore(d, cd.children[3] || null);
+  }
   if (it.ents.some((e) => e.key === "shotwatch" || e.key === "shot" || e.key === "bottom") && !BUY().includes(it.primary.key))
     cd.insertBefore(el("div", "rr", "바닥 다짐 지켜보기 — 쌍바닥·역헤드앤숄더 넥라인 돌파나 슈팅 후 좁은 박스 다짐이 확인되면 '바닥 패턴 완성'으로 표시됩니다. 이 패턴은 아직 검증 중입니다."), cd.children[2]);
   return cd;
