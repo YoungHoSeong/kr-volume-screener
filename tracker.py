@@ -155,6 +155,7 @@ def score_one(r: dict, h: pd.DataFrame, ib: pd.DataFrame | None) -> dict:
                 fill = (k, min(float(h["시가"].iloc[k]), entry))
                 break
         if fill is None:
+            r.update(최근가=round(float(h["종가"].iloc[-1]), 2), 최근일=h.index[-1].strftime("%Y%m%d"))   # 대기 중에도 현재가 표시
             if p + WAIT_DAYS <= len(h):
                 r.update(상태="미체결", 청산사유=f"{WAIT_DAYS}일 안에 진입 구간 미도달")
             return r

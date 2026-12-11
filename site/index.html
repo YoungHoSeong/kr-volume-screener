@@ -1683,16 +1683,24 @@ function renderTracking() {
   head.append(el("small", "basis", t["판단기준"]));
   const d = el("details", "rules"); d.append(el("summary", null, `최근 기록 ${t["최근"].length}건`));
   const tb2 = el("table", "rtab"); const h2 = el("tr");
-  ["신호일·종목", "진입/손절/목표", "상태", "수익률"].forEach((h) => h2.append(el("th", null, h))); tb2.append(h2);
-  for (const r of t["최근"]) {
+  [["신호일·종목", ""], ["진입·손절·목표", "n"], ["현재가·수익률", "n"], ["상태", ""]].forEach(([h, c]) => h2.append(el("th", c || null, h))); tb2.append(h2);
+  const order = { "보유": 0, "대기": 1 };                      // 채점 중·대기를 위로
+  const rows = [...t["최근"]].sort((a, b) => (order[a["상태"]] ?? 2) - (order[b["상태"]] ?? 2) || String(b["신호일"]).localeCompare(String(a["신호일"])));
+  for (const r of rows) {
     const tr = el("tr");
-    const c1 = el("td"); c1.append(el("b", null, r["종목명"])); c1.append(el("small", null, `${fmtD(r["신호일"])} · ${r["전략명"]}${r["고수조건"] ? " · " + r["고수조건"] : ""}`)); tr.append(c1);
-    tr.append(el("td", "n", `${num(r["진입참고"])}\n${num(r["손절"])}\n${num(r["목표"])}`));
+    const c1 = el("td"); c1.append(el("b", null, r["종목명"])); c1.append(el("small", null, `${+String(r["신호일"]).slice(4, 6)}/${+String(r["신호일"]).slice(6, 8)} 신호 · ${r["전략명"]}${r["고수조건"] ? " · " + r["고수조건"] : ""}`)); tr.append(c1);
+    tr.append(el("td", "n", `${r["체결가"] ? num(r["체결가"]) + " 체결" : num(r["진입참고"])}\n${num(r["손절"])}\n${num(r["목표"])}`));
+    { // 현재가: 채점 중이면 최근 종가, 종료면 청산가, 대기면 최근 종가와 진입가까지 거리
+      const md = (x) => x ? `${+String(x).slice(4, 6)}/${+String(x).slice(6, 8)}` : "";
+      const px = r["상태"] === "종료" ? r["청산가"] : r["최근가"], dt = r["상태"] === "종료" ? r["청산일"] : r["최근일"];
+      const sub = r["상태"] === "대기" && px && r["진입참고"] ? `진입가 ${((r["진입참고"] / px - 1) * 100).toFixed(1)}%`
+        : r["수익률"] == null ? "" : `${P(r["수익률"])} · R ${r["R"] ?? "-"}`;
+      tr.append(el("td", `n ${r["상태"] === "대기" ? "" : sign(r["수익률"])}`, px ? `${num(px)}\n${md(dt)} ${r["상태"] === "종료" ? "청산" : "종가"}${sub ? "\n" + sub : ""}` : "-"));
+    }
     tr.append(el("td", null, (r["상태"] === "보유" ? "채점 중" : r["상태"]) + (r["청산사유"] ? `\n${r["청산사유"]}` : "")));
-    tr.append(el("td", `n ${sign(r["수익률"])}`, r["수익률"] == null ? "-" : `${P(r["수익률"])}\nR ${r["R"] ?? "-"}`));
     tb2.append(tr);
   }
-  d.append(tb2); head.append(d);
+  const w2 = el("div", "btwrap"); w2.append(tb2); d.append(w2); head.append(d);
   l.append(head);
 }
 
