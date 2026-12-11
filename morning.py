@@ -229,6 +229,7 @@ def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict,
                     "단기추세": nz(r.get("단기추세")), "중기추세": nz(r.get("중기추세")), "장기추세": nz(r.get("장기추세")),
                     **{f"{a}_{b}": nz(r.get(f"{a}_{b}")) for a in ("단기", "중기", "장기") for b in ("목표", "손절", "손익비", "근거")}, "상승테마": nz(r.get("상승테마")),
                     "섹터테마_통과": nz(r.get("섹터테마_통과")),
+                    **{k: nz(r.get(k)) for k in ("재무등급", "재무근거", "재무보고서", "PER", "PBR")},
                     "ATR": nz(lv.get("ATR") or r.get("ATR")), "스윙손절": nz(lv.get("스윙손절") or r.get("스윙손절")),
                     "스윙1R": nz(lv.get("스윙1R") or r.get("스윙1R")),
                     "국면": ((regimes or {}).get(r["시장"]) or {}).get("국면"),
@@ -440,7 +441,7 @@ def main():
                            | {"보유": [{k: h.get(k) for k in ("종목명", "수익률", "상태설명", "손절까지", "저항까지")}
                                        for h in holdings],
                               "진입참고_근처": [{k: n.get(k) for k in ("종목명", "전략명", "검증통과", "진입참고대비",
-                                                                "손익비_진입참고", "업종추세", "상승테마", "미장연결")} for n in near[:8]]})
+                                                                "손익비_진입참고", "업종추세", "상승테마", "미장연결", "재무등급", "재무근거")} for n in near[:8]]})
     d = RESULTS / "morning"
     d.mkdir(parents=True, exist_ok=True)
     tg = telegram_text(out)

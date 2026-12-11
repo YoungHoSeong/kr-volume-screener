@@ -464,7 +464,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                   short: str | None = None, limit_all: bool = False, group_gate: str | None = None,
                   us_prio: bool = False, entry_close: bool = False, candle: str | None = None,
                   turn_try: bool = False, us_crash: bool = False, no_oversold: bool = False,
-                  sup_stop: bool = False,
+                  sup_stop: bool = False, fin: str | None = None,
                   capital: float = 10_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -488,6 +488,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
     - entry_close=True: 신호일 종가에 매수(종가베팅, 넥스트레이드 종가매매시장 가정). 다음날 시가부터 손절 판정
     - candle='음봉'/'양봉': 신호일 캔들이 음봉(종가<시가)·양봉인 후보만
     - sup_stop=True: 단기 스윙 손절을 진입가−ATR 대신 '돌파한 옛 고점·매물대' 지지 바로 아래(−0.3ATR, 0.5~2.5ATR 범위)로
+    - fin="no_bad"/"good": 신호일에 공개된 최신 보고서 기준 재무 '주의' 제외 / '양호'만
     - no_oversold=True: 과대낙폭(20일 −25%↓, 20일선 이격 85%↓, RSI14 25↓ 중 하나) 후보 제외
     - short='C': 단기 스윙 손절·시간 손절은 A와 같고, 익절은 장대양봉(시가 대비 종가 +5%↑, 수익 중)인 날 종가에 전량
     - turn_try=True: 지수 하락장이어도 '전환 시도'(지수 > 20일선, 20일선이 5일 전보다 높음, 지수 < 60일선)면 눌림목만 비중 10%로 매수
@@ -508,6 +509,8 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
             c = ib["종가"].astype(float)
             ok = c > c.rolling(mkt_ma).mean()
             mkt_ok[mkt] = {d.strftime("%Y%m%d"): bool(v) for d, v in ok.items()}
+    if fin and "재무등급" in cand:                                # 실적·재무 필터 (no_bad: '주의' 제외, good: '양호'만)
+        cand = cand[cand["재무등급"] != "주의"] if fin == "no_bad" else cand[cand["재무등급"] == "양호"]
     if no_oversold and "과대낙폭" in cand:
         cand = cand[~cand["과대낙폭"].fillna(False).astype(bool)]
     if candle and "신호캔들" in cand:
@@ -1032,6 +1035,25 @@ def annotate_groups(sig: pd.DataFrame, md: S.MarketData, hist: dict, start: str,
     return info
 
 
+def annotate_fin(sig: pd.DataFrame) -> dict:
+    """신호에 신호일 기준 '제출 기한이 지난' 최신 보고서의 재무 등급을 붙인다 (fundamentals.py 와 같은 기준)"""
+    import fundamentals as FN
+    if not os.getenv("DART_API_KEY"):
+        return {"재무": "DART 키 없음"}
+    fz = FN.Fundamentals(S.Dart(os.environ["DART_API_KEY"]))
+    sig["재무등급"] = None
+    groups: dict[tuple, list] = {}
+    for d in sig["날짜"].unique():
+        groups.setdefault(tuple(FN.report_for(str(d))), []).append(d)
+    for _, days in groups.items():
+        m = sig["날짜"].isin(days)
+        fin = fz.get(sorted(sig.loc[m, "종목코드"].unique()), str(days[0]))
+        sig.loc[m, "재무등급"] = sig.loc[m, "종목코드"].map(lambda t: (fin.get(t) or {}).get("등급"))
+    fz.save()
+    vc = sig["재무등급"].value_counts(dropna=False).to_dict()
+    return {"재무": {str(k): int(v) for k, v in vc.items()}, "호출": fz.calls}
+
+
 def group_study(res: pd.DataFrame) -> dict:
     """매수 패턴(눌림목·고갈 후 첫 증가) 손익비 통과 신호의 5·10일 성과를 업종·테마 추세, 전날 미국 섹터 등락으로 나눠 본다"""
     sub = res[res["전략"].isin(("pullback", "dryup"))]
@@ -1049,6 +1071,8 @@ def group_study(res: pd.DataFrame) -> dict:
     if "과대낙폭" in sub:
         ov = sub["과대낙폭"].fillna(False).astype(bool)
         out["과대낙폭"] = {"예": cell(ov), "아니오": cell(~ov)}
+    if "재무등급" in sub:
+        out["재무등급"] = {k: cell(sub["재무등급"] == k) for k in ("양호", "보통", "주의")} | {"정보 없음": cell(sub["재무등급"].isna())}
     if "신호캔들" in sub:
         out["신호일_캔들"] = {"음봉": cell(sub["신호캔들"] == "음봉"), "양봉": cell(sub["신호캔들"] == "양봉")}
     if "미장지수" in sub:
@@ -1114,6 +1138,11 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         log(f"[4-1] 업종 {gi['업종']} · 테마 {gi['테마']} · 미국 지표 {gi['미국']} 연결")
     except Exception as e:  # noqa: BLE001
         log(f"  업종·테마·미국 연결 실패: {type(e).__name__}")
+    try:
+        fi = annotate_fin(sig)
+        log(f"[4-2] 재무 등급 {fi}")
+    except Exception as e:  # noqa: BLE001
+        log(f"  재무 등급 실패: {type(e).__name__}")
 
     base_ret = baseline_returns(hist, {d: day_rows[d] for d in test_days if d in day_rows}, cfg, names)
     res = forward(sig, hist, idx, base_ret)
@@ -1127,7 +1156,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
             "중복제거": f"같은 전략·종목은 {DEDUP_DAYS}거래일 내 첫 신호만",
             "지수대비": "같은 구간 KOSPI/KOSDAQ 지수 수익률을 뺀 값의 평균",
             "기준선대비": "같은 날 거래대금 30억 이상 보통주 전체 평균(무작위 선택)을 뺀 값의 평균",
-            "미반영": "수수료·세금·슬리피지, DART 공시 필터, 과거 관리종목 지정",
+            "미반영": "수수료·세금·슬리피지, DART 공시 필터, 과거 관리종목 지정 (재무 등급은 신호일에 제출 기한이 지난 보고서 기준으로 반영)",
         },
         "기준선": {f"{n}일": round(float(v.mean()), 4) if len(v) else None for n, v in base_ret.items()},
         "전략": {},
@@ -1197,6 +1226,8 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
                 ("27 미장 급락 다음날 갭하락 시초가 매수(업종·테마 상승)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "us_crash": True, "rr_gate": False}),
                 ("32 16번 + 과대낙폭 후보 제외", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "no_oversold": True}),
                 ("33 16번 + 지지(돌파한 옛 고점·매물대) 기준 손절", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "sup_stop": True}),
+                ("34 16번 + 재무 '주의' 제외", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "fin": "no_bad"}),
+                ("35 16번 + 재무 '양호'만", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "fin": "good"}),
                 ("28 VCP(변동성 수축) 단기 스윙", {"only": ("vcp",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("29 볼린저 스퀴즈 단기 스윙", {"only": ("squeeze",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("30 OBV 매집 다이버전스 단기 스윙", {"only": ("obv",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),

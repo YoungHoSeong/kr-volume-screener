@@ -1109,6 +1109,26 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         if dart is not None:
             print(f"[3] DART 공시 조회 성공 {dart_ok} / 실패 {dart_fail} / 리스크 키워드 해당 {dart_hits}", file=sys.stderr)
 
+        # 4-0) 실적·재무 (참고용 표시 — 매수 규칙 반영은 백테스트 검증 후)
+        try:
+            import fundamentals as FN
+            val = FN.krx_valuation(md, d)
+            fin = {}
+            if dart is not None:
+                fz = FN.Fundamentals(dart)
+                fin = fz.get(sorted(cand), d)
+                fz.save()
+            for t in cand:
+                r, f, v = rows[t], fin.get(t), val.get(t) or {}
+                r["PER"], r["PBR"] = v.get("PER"), v.get("PBR")
+                if f:
+                    r["재무등급"], r["재무근거"], r["재무보고서"] = f["등급"], f["근거"], f["보고서"]
+                    r["매출_전년비"], r["영업이익_전년비"], r["부채비율"] = f.get("매출_전년비"), f.get("영업이익_전년비"), f.get("부채비율")
+            n = {g: sum(1 for t in cand if rows[t].get("재무등급") == g) for g in ("양호", "보통", "주의")}
+            print(f"[3-1] 실적 양호 {n['양호']} / 보통 {n['보통']} / 주의 {n['주의']} / 정보없음 {len(cand) - sum(n.values())}", file=sys.stderr)
+        except Exception as e:  # noqa: BLE001
+            print(f"  실적·재무 조회 실패: {type(e).__name__}", file=sys.stderr)
+
     # 4-1) 주도주(RS + 트렌드 템플릿)와 테마
     import leaders as LD
     rs = LD.rank_rs({t: r.get("_rs_raw") for t, r in rows.items()})
