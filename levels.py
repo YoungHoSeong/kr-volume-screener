@@ -249,14 +249,20 @@ def horizon_levels(h: pd.DataFrame, r: dict) -> dict:
     sw = r.get("스윙손절") or r.get("무효화")
     t1 = r.get("1차저항") or (e + (e - float(sw)) if sw else None)
     put("단기", t1, sw, "1차 저항" if r.get("1차저항") else "+1R", "진입가−ATR", "3~20거래일")
-    t2 = r.get("2차저항")
-    why2 = r.get("2차근거") or "2차 저항"
-    if not t2 or (t1 and t2 < float(t1) * 1.03):
-        hi120 = float(h["고가"].astype(float).tail(120).max())
-        t2, why2 = (hi120, "120일 고가") if not t1 or hi120 >= float(t1) * 1.03 else (None, "")
+    # 중기: 2차 저항·60일 고가·120일 고가 중 단기 목표 +3% 위 가장 가까운 것, 최대 +40%
+    hh_ = h["고가"].astype(float)
+    cands = [(r.get("2차저항"), r.get("2차근거") or "2차 저항"), (float(hh_.tail(60).max()), "60일 고가"),
+             (float(hh_.tail(120).max()), "120일 고가")]
+    floor_ = float(t1) * 1.03 if t1 else e * 1.03
+    cands = sorted((float(v), n) for v, n in cands if v and float(v) >= floor_)
+    t2, why2 = (cands[0] if cands else (None, ""))
+    if t2 and t2 > e * 1.40:
+        t2, why2 = e * 1.40, f"{why2}까지 멀어 +40% 상한"
     put("중기", t2, r.get("무효화"), why2, "구조 손절", "1~3개월")
     hi52 = float(h["고가"].astype(float).tail(250).max())
-    t3, why3 = (hi52, "52주 고가") if hi52 >= e * 1.10 else (e * 1.30, "신고가 구간 +30% 참고")
+    t3, why3 = (hi52, "52주 고가(전고점)") if hi52 >= e * 1.10 else (e * 1.30, "신고가 구간 +30% 참고")
+    if t3 > e * 2.0:
+        t3, why3 = e * 2.0, "52주 고가가 멀어 +100% 상한"
     base = float(t2 or t1 or e)
     if t3 < base * 1.03:
         t3, why3 = max(base * 1.15, e * 1.30), "신고가 구간 참고(+30% 또는 중기 목표 +15%)"
