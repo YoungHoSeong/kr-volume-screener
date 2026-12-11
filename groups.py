@@ -56,6 +56,24 @@ def group_index(hist: dict[str, pd.DataFrame], codes: list[str], min_n: int = 3,
     return (1 + r).cumprod()
 
 
+def horizons(c: pd.Series) -> dict:
+    """종목·지수 공통 단기·중기·장기 추세
+    단기(20일선): 상승 = 종가 > 20일선·20일선 5일 전보다 높음 / 하락 = 반대 / 반등 시도 / 조정
+    중기(20·60일선): trend_labels 와 같음 (상승·하락·횡보, 20일선 아래 눌림도 상승)
+    장기(200일선): 상승 = 종가 > 200일선·200일선 20일 전보다 높음 / 하락 = 반대 / 전환"""
+    c = c.astype(float)
+    out = {}
+    if len(c) >= 30:
+        m20 = c.rolling(20).mean(); a, b = m20.iloc[-1], m20.iloc[-6]; now = c.iloc[-1]
+        out["단기추세"] = UP if now > a and a > b else DOWN if now < a and a < b else "반등 시도" if now > a else "조정"
+    if len(c) >= 85:
+        out["중기추세"] = trend_labels(c.tail(150)).iloc[-1]
+    if len(c) >= 225:
+        m200 = c.rolling(200).mean(); a, b = m200.iloc[-1], m200.iloc[-21]; now = c.iloc[-1]
+        out["장기추세"] = UP if now > a and a > b else DOWN if now < a and a < b else "전환"
+    return out
+
+
 # ───────────────────────── 미국장 연결 ─────────────────────────
 # (그룹, 미국 지표, 국내 업종·테마 이름에 들어 있으면 연결할 키워드)
 US_LINKS = [

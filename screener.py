@@ -1011,6 +1011,10 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                     bp = {}
                 if bp:
                     row["_bottom"] = bp
+        try:
+            row.update(G.horizons(h["종가"]))                    # 종목 단기·중기·장기 추세
+        except Exception:  # noqa: BLE001
+            pass
         key = member_of.get(t)
         row["업종"] = key.split("|")[0] if key else None
         row["_업종키"] = key
