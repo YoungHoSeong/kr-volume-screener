@@ -322,7 +322,7 @@
   /* 차트 (SVG, 외부 라이브러리 없음) */
   .ch { width: 100%; height: auto; display: block; margin: 10px 0 4px; overflow: visible; }
   .ch.rng { max-width: 520px; } .ch.cdl { max-width: 640px; } .ch.ixc { max-width: 640px; }
-  .ch text { font-size: 15px; fill: var(--sub); font-family: inherit; }
+  .ch text { font-size: 15px; fill: var(--sub); font-family: inherit; stroke: var(--card); stroke-width: 3px; paint-order: stroke; }
   .ch .cu { fill: var(--up); stroke: var(--up); } .ch .cd { fill: var(--down); stroke: var(--down); }
   .ch .wick { stroke-width: 1.2; }
   .ch .m20 { fill: none; stroke: #E0A800; stroke-width: 1.8; } .ch .m60 { fill: none; stroke: #8A5CF6; stroke-width: 1.8; }
@@ -331,11 +331,11 @@
   .ch .grid { stroke: var(--line); stroke-width: 1; }
   .ch .vp { fill: var(--accent); opacity: .5; }
   .ch .lv { stroke-width: 1.4; stroke-dasharray: 6 4; fill: none; }
-  .ch .k-stop { stroke: var(--bad); fill: var(--bad); } .ch text.k-stop { stroke: none; }
-  .ch .k-tgt { stroke: var(--ok); fill: var(--ok); } .ch text.k-tgt { stroke: none; }
-  .ch .k-buy { stroke: var(--ink); fill: var(--ink); } .ch text.k-buy { stroke: none; }
-  .ch .k-cur { stroke: var(--accent); fill: var(--accent); } .ch text.k-cur { stroke: none; font-weight: 700; }
-  .ch .k-ref { stroke: var(--faint); fill: var(--faint); } .ch text.k-ref { stroke: none; }
+  .ch .k-stop { stroke: var(--bad); fill: var(--bad); } .ch text.k-stop { stroke: var(--card); stroke-width: 3px; paint-order: stroke; }
+  .ch .k-tgt { stroke: var(--ok); fill: var(--ok); } .ch text.k-tgt { stroke: var(--card); stroke-width: 3px; paint-order: stroke; }
+  .ch .k-buy { stroke: var(--ink); fill: var(--ink); } .ch text.k-buy { stroke: var(--card); stroke-width: 3px; paint-order: stroke; }
+  .ch .k-cur { stroke: var(--accent); fill: var(--accent); } .ch text.k-cur { stroke: var(--card); stroke-width: 3px; paint-order: stroke; font-weight: 700; }
+  .ch .k-ref { stroke: var(--faint); fill: var(--faint); } .ch text.k-ref { stroke: var(--card); stroke-width: 3px; paint-order: stroke; }
   .ch.rng text { font-size: 12px; } .ch.cdl text, .ch.ixc text { font-size: 13px; }
   .ch .seg-loss { fill: var(--bad-bg); } .ch .seg-gain { fill: var(--ok-bg); }
   .ch .band-up { fill: var(--up); opacity: .09; } .ch .band-down { fill: var(--down); opacity: .09; } .ch .band-flat { fill: var(--faint); opacity: .08; }
@@ -871,32 +871,36 @@ function candleChart(sr, levels = []) {
 function rangeChart(rows, base, refs = []) {
   rows = rows.filter((r) => r.stop && r.tgt);
   if (!rows.length || !base) return null;
-  const W = 520, padL = 34, padR = 22, top = 26, rowH = 34, H = top + rows.length * rowH + 4;
+  const W = 520, padL = 84, padR = 56, top = 30, rowH = 26, H = top + rows.length * rowH + 4;
   const all = rows.flatMap((r) => [r.stop, r.tgt, ...(r.marks || []).map((m) => m.p)]).concat(refs.map((r) => r.p), [base]);
   let mn = Math.min(...all), mx = Math.max(...all); const pad = (mx - mn) * 0.05 || mx * 0.02; mn -= pad; mx += pad;
   const x = (v) => padL + ((v - mn) / (mx - mn)) * (W - padL - padR);
   const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "ch rng", role: "img", "aria-label": "기간별 손절·목표 범위" });
+  // 세로 기준선(매수·현재)은 막대보다 먼저 그려서 막대·글자 아래로 깔리게
+  const yb = H - 4;
+  const refList = [...refs].filter((r) => r.p).sort((a, b) => a.p - b.p);
+  for (const r of refList) sv("line", { x1: x(r.p), x2: x(r.p), y1: top - 6, y2: yb, class: `lv k-${r.k}` }, svg);
   rows.forEach((r, i) => {
-    const yc = top + i * rowH + 10;
+    const yc = top + i * rowH + 9;
     svText(svg, 0, yc + 4, r.label, null);
     sv("rect", { x: x(r.stop), y: yc - 5, width: Math.max(1, x(base) - x(r.stop)), height: 10, rx: 2, class: "seg-loss" }, svg);
     sv("rect", { x: x(base), y: yc - 5, width: Math.max(1, x(r.tgt) - x(base)), height: 10, rx: 2, class: "seg-gain" }, svg);
     sv("line", { x1: x(r.stop), x2: x(r.stop), y1: yc - 7, y2: yc + 7, class: "lv k-stop", "stroke-dasharray": "none" }, svg);
     sv("line", { x1: x(r.tgt), x2: x(r.tgt), y1: yc - 7, y2: yc + 7, class: "lv k-tgt", "stroke-dasharray": "none" }, svg);
-    svText(svg, x(r.stop), yc + 19, kfmt(r.stop), "k-stop", "middle");
-    svText(svg, x(r.tgt), yc + 19, kfmt(r.tgt), "k-tgt", "middle");
+    // 금액은 막대 바깥쪽에: 손절은 왼쪽 끝 바깥, 목표는 오른쪽 끝 바깥 (선과 겹치지 않게)
+    const lx = Math.min(x(r.stop), ...refList.map((q) => x(q.p))) - 6;
+    svText(svg, lx, yc + 4, kfmt(r.stop), "k-stop", "end");
+    svText(svg, x(r.tgt) + 6, yc + 4, kfmt(r.tgt), "k-tgt", "start");
     for (const m of r.marks || []) {
       sv("circle", { cx: x(m.p), cy: yc, r: 4, class: `k-${m.k || "tgt"}` }, svg);
-      if (m.t) svText(svg, x(m.p), yc - 9, m.t, `k-${m.k || "tgt"}`, "middle");
+      if (m.t) svText(svg, x(m.p), yc - 8, m.t, `k-${m.k || "tgt"}`, "middle");
     }
   });
-  const yb = H - 4;
   let prevX = -1e9, row = 0;
-  for (const r of [...refs].filter((r) => r.p).sort((a, b) => a.p - b.p)) {
+  for (const r of refList) {             // 기준선 라벨은 맨 위 두 줄에 번갈아
     const xx = x(r.p);
-    sv("line", { x1: xx, x2: xx, y1: top - 4, y2: yb, class: `lv k-${r.k}` }, svg);
     row = xx - prevX < 100 ? 1 - row : 0; prevX = xx;
-    svText(svg, Math.min(W - 40, Math.max(40, xx)), row ? 22 : 10, `${r.t} ${kfmt(r.p)}`, `k-${r.k}`, "middle");
+    svText(svg, Math.min(W - 40, Math.max(padL, xx)), row ? 22 : 10, `${r.t} ${kfmt(r.p)}`, `k-${r.k}`, "middle");
   }
   return svg;
 }
