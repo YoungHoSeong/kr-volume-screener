@@ -321,6 +321,7 @@
   @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
   /* 차트 (SVG, 외부 라이브러리 없음) */
   .ch { width: 100%; height: auto; display: block; margin: 10px 0 4px; overflow: visible; }
+  .ch.rng { max-width: 520px; } .ch.cdl { max-width: 640px; } .ch.ixc { max-width: 640px; }
   .ch text { font-size: 15px; fill: var(--sub); font-family: inherit; }
   .ch .cu { fill: var(--up); stroke: var(--up); } .ch .cd { fill: var(--down); stroke: var(--down); }
   .ch .wick { stroke-width: 1.2; }
@@ -335,6 +336,7 @@
   .ch .k-buy { stroke: var(--ink); fill: var(--ink); } .ch text.k-buy { stroke: none; }
   .ch .k-cur { stroke: var(--accent); fill: var(--accent); } .ch text.k-cur { stroke: none; font-weight: 700; }
   .ch .k-ref { stroke: var(--faint); fill: var(--faint); } .ch text.k-ref { stroke: none; }
+  .ch.rng text { font-size: 12px; } .ch.cdl text, .ch.ixc text { font-size: 13px; }
   .ch .seg-loss { fill: var(--bad-bg); } .ch .seg-gain { fill: var(--ok-bg); }
   .ch .band-up { fill: var(--up); opacity: .09; } .ch .band-down { fill: var(--down); opacity: .09; } .ch .band-flat { fill: var(--faint); opacity: .08; }
   .regime .chbox { grid-column: 1 / -1; width: 100%; }
@@ -808,7 +810,7 @@ function spread(items, gap, lo, hi) {
 // levels: [{p, t(라벨), k: stop|tgt|buy|cur|ref}]
 function candleChart(sr, levels = []) {
   if (!sr || !sr.c?.length) return null;
-  const n = sr.c.length, W = 600, H = 250, padR = 118, padT = 8, padB = 22, pw = W - padR, ph = H - padT - padB;
+  const n = sr.c.length, W = 640, H = 220, padR = 118, padT = 8, padB = 22, pw = W - padR, ph = H - padT - padB;
   const lows = sr.l.filter((v) => v != null), highs = sr.h.filter((v) => v != null);
   let mn = Math.min(...lows), mx = Math.max(...highs);
   const last = sr.c.at(-1);
@@ -816,7 +818,7 @@ function candleChart(sr, levels = []) {
   for (const x of lv) { if (x.p >= last * 0.7 && x.p <= last * 1.5) { mn = Math.min(mn, x.p); mx = Math.max(mx, x.p); } }
   const pad = (mx - mn) * 0.04 || mx * 0.02; mn -= pad; mx += pad;
   const y = (v) => padT + (1 - (v - mn) / (mx - mn)) * ph, bw = pw / n;
-  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "ch", role: "img", "aria-label": "일봉 차트" });
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "ch cdl", role: "img", "aria-label": "일봉 차트" });
   for (let i = 0; i <= 3; i++) sv("line", { x1: 0, x2: pw, y1: padT + (ph * i) / 3, y2: padT + (ph * i) / 3, class: "grid" }, svg);
   if (sr.vp && sr.vp.hi > sr.vp.lo) {                     // 매물대: 오른쪽 끝에서 왼쪽으로
     const vmax = Math.max(...sr.vp.v) || 1, nb = sr.vp.v.length, st = (sr.vp.hi - sr.vp.lo) / nb;
@@ -860,23 +862,23 @@ function candleChart(sr, levels = []) {
 function rangeChart(rows, base, refs = []) {
   rows = rows.filter((r) => r.stop && r.tgt);
   if (!rows.length || !base) return null;
-  const W = 460, padL = 40, padR = 22, top = 32, rowH = 46, H = top + rows.length * rowH + 6;
+  const W = 520, padL = 34, padR = 22, top = 26, rowH = 34, H = top + rows.length * rowH + 4;
   const all = rows.flatMap((r) => [r.stop, r.tgt, ...(r.marks || []).map((m) => m.p)]).concat(refs.map((r) => r.p), [base]);
   let mn = Math.min(...all), mx = Math.max(...all); const pad = (mx - mn) * 0.05 || mx * 0.02; mn -= pad; mx += pad;
   const x = (v) => padL + ((v - mn) / (mx - mn)) * (W - padL - padR);
-  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "ch", role: "img", "aria-label": "기간별 손절·목표 범위" });
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "ch rng", role: "img", "aria-label": "기간별 손절·목표 범위" });
   rows.forEach((r, i) => {
-    const yc = top + i * rowH + 16;
-    svText(svg, 0, yc + 5, r.label, null);
-    sv("rect", { x: x(r.stop), y: yc - 7, width: Math.max(1, x(base) - x(r.stop)), height: 14, rx: 3, class: "seg-loss" }, svg);
-    sv("rect", { x: x(base), y: yc - 7, width: Math.max(1, x(r.tgt) - x(base)), height: 14, rx: 3, class: "seg-gain" }, svg);
-    sv("line", { x1: x(r.stop), x2: x(r.stop), y1: yc - 9, y2: yc + 9, class: "lv k-stop", "stroke-dasharray": "none" }, svg);
-    sv("line", { x1: x(r.tgt), x2: x(r.tgt), y1: yc - 9, y2: yc + 9, class: "lv k-tgt", "stroke-dasharray": "none" }, svg);
-    svText(svg, x(r.stop), yc + 25, kfmt(r.stop), "k-stop", "middle");
-    svText(svg, x(r.tgt), yc + 25, kfmt(r.tgt), "k-tgt", "middle");
+    const yc = top + i * rowH + 10;
+    svText(svg, 0, yc + 4, r.label, null);
+    sv("rect", { x: x(r.stop), y: yc - 5, width: Math.max(1, x(base) - x(r.stop)), height: 10, rx: 2, class: "seg-loss" }, svg);
+    sv("rect", { x: x(base), y: yc - 5, width: Math.max(1, x(r.tgt) - x(base)), height: 10, rx: 2, class: "seg-gain" }, svg);
+    sv("line", { x1: x(r.stop), x2: x(r.stop), y1: yc - 7, y2: yc + 7, class: "lv k-stop", "stroke-dasharray": "none" }, svg);
+    sv("line", { x1: x(r.tgt), x2: x(r.tgt), y1: yc - 7, y2: yc + 7, class: "lv k-tgt", "stroke-dasharray": "none" }, svg);
+    svText(svg, x(r.stop), yc + 19, kfmt(r.stop), "k-stop", "middle");
+    svText(svg, x(r.tgt), yc + 19, kfmt(r.tgt), "k-tgt", "middle");
     for (const m of r.marks || []) {
-      sv("circle", { cx: x(m.p), cy: yc, r: 5, class: `k-${m.k || "tgt"}` }, svg);
-      if (m.t) svText(svg, x(m.p), yc - 11, m.t, `k-${m.k || "tgt"}`, "middle");
+      sv("circle", { cx: x(m.p), cy: yc, r: 4, class: `k-${m.k || "tgt"}` }, svg);
+      if (m.t) svText(svg, x(m.p), yc - 9, m.t, `k-${m.k || "tgt"}`, "middle");
     }
   });
   const yb = H - 4;
@@ -884,8 +886,8 @@ function rangeChart(rows, base, refs = []) {
   for (const r of [...refs].filter((r) => r.p).sort((a, b) => a.p - b.p)) {
     const xx = x(r.p);
     sv("line", { x1: xx, x2: xx, y1: top - 4, y2: yb, class: `lv k-${r.k}` }, svg);
-    row = xx - prevX < 120 ? 1 - row : 0; prevX = xx;
-    svText(svg, Math.min(W - 44, Math.max(44, xx)), row ? 28 : 13, `${r.t} ${kfmt(r.p)}`, `k-${r.k}`, "middle");
+    row = xx - prevX < 100 ? 1 - row : 0; prevX = xx;
+    svText(svg, Math.min(W - 40, Math.max(40, xx)), row ? 22 : 10, `${r.t} ${kfmt(r.p)}`, `k-${r.k}`, "middle");
   }
   return svg;
 }
@@ -893,11 +895,11 @@ function rangeChart(rows, base, refs = []) {
 // 지수 차트: 종가 + 20/60/200일선, 배경은 국면 구간
 function indexChart(ch, segs) {
   if (!ch || !ch.c?.length) return null;
-  const n = ch.c.length, W = 600, H = 150, padT = 6, padB = 18, ph = H - padT - padB;
+  const n = ch.c.length, W = 640, H = 130, padT = 6, padB = 18, ph = H - padT - padB;
   const vals = [...ch.c, ...ch.m20, ...ch.m60, ...ch.m200].filter((v) => v != null);
   let mn = Math.min(...vals), mx = Math.max(...vals); const pad = (mx - mn) * 0.04; mn -= pad; mx += pad;
   const x = (i) => (i / (n - 1)) * W, y = (v) => padT + (1 - (v - mn) / (mx - mn)) * ph;
-  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "ch", role: "img", "aria-label": "지수 차트" });
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "ch ixc", role: "img", "aria-label": "지수 차트" });
   if (segs?.length) {
     const idx = Object.fromEntries(ch.d.map((d, i) => [d, i]));
     for (const g of segs) {
