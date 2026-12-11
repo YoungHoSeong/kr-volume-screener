@@ -788,9 +788,10 @@ function holdPlan(h) {
   }
   const longPlan = (tag, t1, t1n, t2, t2n, maN, maV, stop, stopWhy, period) => {
     if (!t2 || !stop) return null;
-    const lines = [], hit1 = t1 && C >= t1, hit2 = C >= t2;
-    const st = hit1 ? Math.max(stop, B) : stop;
-    lines.push(["손절", `${num(st)}원${hit1 && st > stop ? " (올림)" : ""}`, hit1 && st > stop ? `${t1n} 도달로 손절을 본전(매수가 ${num(B)}원) 이상으로 올림 · 이후 새로 돌파한 고점 아래로 계속 올림 (${amt(st, q)})` : `${stopWhy}. 이탈 시 전량 정리 (${amt(st, q)})`]);
+    const lines = [], hit1 = t1 && C >= t1, hit2 = C >= t2, r1 = holdStop(h).moved;
+    const st = hit1 || r1 ? Math.max(stop, B) : stop;     // 이미 +1R(손절폭만큼) 올랐거나 첫 목표에 닿았으면 어느 기간이든 본전 아래로 두지 않음
+    const why = hit1 ? `${t1n} 도달` : "이미 +1R(처음 손절폭만큼) 상승";
+    lines.push(["손절", `${num(st)}원${st > stop ? " (올림)" : ""}`, st > stop ? `${why}해서 손절을 ${stopWhy}(${num(stop)}원)에서 본전(매수가 ${num(B)}원)으로 올림 · 이후 새로 돌파한 고점 아래로 계속 올림 (${amt(st, q)})` : `${stopWhy}. 이탈 시 전량 정리 (${amt(st, q)})`]);
     if (t1 && third > 0) lines.push(["매도 ①", hit1 ? `지금 ${third.toLocaleString()}주` : `${num(t1)}원에서 ${third.toLocaleString()}주`, `${t1n}${hit1 ? " 도달" : ""}: 1/3 익절 (${amt(hit1 ? C : t1, third)}), 손절을 본전으로`]);
     if (third > 0) lines.push(["매도 ②", hit2 ? `지금 ${third.toLocaleString()}주` : `${num(t2)}원에서 ${third.toLocaleString()}주`, `${t2n}: 1/3 익절 (${amt(hit2 ? C : t2, third)})`]);
     lines.push(["나머지", `${(third > 0 ? q - 2 * third : q).toLocaleString()}주`, `종가가 ${maN}일선${maV ? ` (${num(maV)}원)` : ""} 아래로 내려오면 정리 · 최대 ${period}`]);
