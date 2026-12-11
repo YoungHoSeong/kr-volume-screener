@@ -102,6 +102,7 @@
   .seedline { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 14px 0 4px; padding: 10px 14px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); font-size: 13px; color: var(--sub); }
   .seedline b { font-size: 16px; color: var(--ink); } .seedline small { font-size: 12px; } .seedline .logout { margin-left: auto; }
   .seednote { flex-basis: 100%; font-size: 12px; color: var(--ok); }
+  .seednote.warn { color: var(--warn); }
   .sect-n { font-size: 14px; color: var(--sub); font-weight: 600; }
   .pl-card { padding-top: 6px; } .pl-card .btwrap, .pl-card .rtab { margin-top: 0; } .pl-card .rtab tr:first-child th { border-top: 0; }
   .wgrp { margin-top: 20px; } .wgrp > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 17px; }
@@ -808,7 +809,7 @@ function acctInput() {
   w.append(el("span", null, "내 시드"));
   w.append(el("b", null, won(acct.get())));
   w.append(el("small", null, "기준 수량 · 최대 6종목 · 1종목 손실 2%"));
-  if (acct.short()) w.append(el("div", "seednote", `입력한 시드 ${man(acct.raw())}보다 보유 종목 매수금액(${man(acct.held())})이 커서 ${man(acct.get())}을 시드로 계산합니다. 실제 시드(현금 + 보유 금액)를 입력해 주세요.`));
+  if (acct.short()) w.append(el("div", "seednote warn", `입력한 시드 ${man(acct.raw())}보다 보유 종목 매수금액(${man(acct.held())})이 커서 ${man(acct.get())}을 시드로 계산합니다. 실제 시드(현금 + 보유 금액)를 입력해 주세요.`));
   const b = el("button", "logout", "변경"); b.type = "button"; b.onclick = openSettings; w.append(b);
   if (SEED_NOTE) { w.append(el("div", "seednote", SEED_NOTE)); SEED_NOTE = ""; }
   return w;
