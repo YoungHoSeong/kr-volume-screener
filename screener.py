@@ -1180,6 +1180,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                         r["데이터경고"] = (str(r.get("데이터경고") or "") + f" 종가 불일치 KRX={r['종가']:.0f} 일봉={hc:.0f}").strip()
                     r.update(L.candidate_levels(hh_, r, cfg))
                     r.update(L.horizon_levels(hh_, r))             # 단기·중기·장기 목표·손절
+                    r.update(L.volume_resistance(hh_, float(r.get("진입참고") or hc)))   # 진입가 위 가장 가까운 두꺼운 매물대
                 except Exception as e:  # noqa: BLE001
                     print(f"  레벨 재계산 실패 {t}: {type(e).__name__}", file=sys.stderr)
             try:

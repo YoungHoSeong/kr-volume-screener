@@ -360,3 +360,50 @@ def support_stop(h: pd.DataFrame, entry: float, atr: float | None, depth: int = 
     if depth == 0 and entry - stop > 2.5 * atr:
         return None, ""
     return stop, f"{n} {p:,.0f}원 아래"
+
+
+def volume_resistance(h: pd.DataFrame, price: float, look: int = 120, bins: int = 24) -> dict:
+    """현재가 위에서 가장 가까운 '두꺼운 매물대' (가격대별 거래량 상위 구간).
+    최근 look거래일 종가 기준으로 거래량을 bins칸에 쌓고, 평균의 1.3배 이상인 칸을 매물대로 본다.
+    현재가 +1% 위에서 처음 만나는 매물대 칸(이어진 칸은 하나로 묶음)의 하단·상단을 돌려준다.
+    차트 대시보드의 매물대 막대(charts.series)와 같은 계산이다."""
+    try:
+        p = h.tail(look)
+        lo, hi = float(p["저가"].min()), float(p["고가"].max())
+        if not (hi > lo) or not price:
+            return {}
+        step = (hi - lo) / bins
+        vol = [0.0] * bins
+        for cl, vv in zip(p["종가"].astype(float), p["거래량"].astype(float)):
+            vol[min(bins - 1, max(0, int((cl - lo) / step)))] += vv
+        avg = sum(vol) / bins
+        start = None
+        for i in range(bins):
+            b_lo = lo + step * i
+            if b_lo + step <= price * 1.01:
+                continue
+            if vol[i] >= avg * 1.3:
+                if start is None:
+                    start = i
+            elif start is not None:
+                break
+        if start is None:
+            return {}
+        end = start
+        while end + 1 < bins and vol[end + 1] >= avg * 1.3:
+            end += 1
+        z_lo, z_hi = max(lo + step * start, price * 1.01), lo + step * (end + 1)
+        share = sum(vol[start:end + 1]) / (sum(vol) or 1)
+        return {"매물대저항": round(z_lo), "매물대저항_상단": round(z_hi), "매물대저항_비중": round(share, 3)}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def target_basis(rule: str | None) -> str:
+    """1차 목표 근거 이름: 오닐 규칙이면 '오닐 +20%', 그 밖의 규칙 이름이면 그대로 짧게, 없으면 '단기 저항'"""
+    r = str(rule or "")
+    if "오닐" in r:
+        return "오닐 +20%"
+    if not r:
+        return "단기 저항"
+    return r.split("(")[0].strip()[:16] or "단기 저항"

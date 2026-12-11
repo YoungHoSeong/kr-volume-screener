@@ -336,6 +336,8 @@
   .ch .k-tgt { stroke: var(--ok); fill: var(--ok); } .ch text.k-tgt { stroke: var(--card); stroke-width: 3px; paint-order: stroke; }
   .ch .k-buy { stroke: var(--ink); fill: var(--ink); } .ch text.k-buy { stroke: var(--card); stroke-width: 3px; paint-order: stroke; }
   .ch .k-cur { stroke: var(--accent); fill: var(--accent); } .ch text.k-cur { stroke: var(--card); stroke-width: 3px; paint-order: stroke; font-weight: 700; }
+  .ch .k-vp { stroke: var(--accent); fill: var(--accent); } .ch text.k-vp { stroke: var(--card); stroke-width: 3px; paint-order: stroke; }
+  .vpnote { font-size: 12px; color: var(--accent); margin: 6px 0 0; }
   .ch .k-ref { stroke: var(--faint); fill: var(--faint); } .ch text.k-ref { stroke: var(--card); stroke-width: 3px; paint-order: stroke; }
   .ch.rng text { font-size: 12px; } .ch.rng text.mk { font-size: 11px; font-weight: 700; } .ch.cdl text, .ch.ixc text { font-size: 13px; }
   .ch .seg-loss { fill: var(--bad-bg); } .ch .seg-gain { fill: var(--ok-bg); }
@@ -384,8 +386,11 @@
   .todo .t-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--faint); flex: 0 0 auto; }
   .todo .t-dot.d-bad { background: var(--bad); } .todo .t-dot.d-ok { background: var(--ok); } .todo .t-dot.d-warn { background: var(--warn); }
   /* 보유 종목: 접힌 카드 */
-  .hpos { position: relative; height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--bad-bg), var(--soft) 50%, var(--ok-bg)); margin: 12px 0 4px; }
-  .hpos i { position: absolute; top: -4px; width: 4px; height: 14px; border-radius: 2px; background: var(--accent); transform: translateX(-2px); }
+  .hpos { position: relative; height: 10px; border-radius: 5px; background: var(--line); margin: 14px 0 6px; }
+  .hpos .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: var(--ok); opacity: .75; }
+  .hpos .fill.loss { background: var(--bad); }
+  .hpos .buy { position: absolute; top: -3px; width: 2px; height: 16px; background: var(--ink); opacity: .6; transform: translateX(-1px); }
+  .hpos i { position: absolute; top: -5px; width: 6px; height: 20px; border-radius: 3px; background: var(--ink); border: 2px solid var(--card); transform: translateX(-3px); box-sizing: content-box; }
   .hpos-l { display: flex; justify-content: space-between; font-size: 11px; color: var(--sub); }
   .hpos-l .s { color: var(--bad); } .hpos-l .t { color: var(--ok); }
   .hmore { margin-top: 10px; font: inherit; font-size: 13px; font-weight: 600; color: var(--accent); background: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; cursor: pointer; }
@@ -901,7 +906,7 @@ function candleChart(sr, levels = []) {
   svText(svg, 0, H - 4, fd(sr.d[0]), null);
   svText(svg, pw, H - 4, fd(sr.d.at(-1)), null, "end");
   const box = el("div", "chbox");
-  box.append(svg, legend([["20일선", "#E0A800"], ["60일선", "#8A5CF6"], ["손절", "var(--bad)", 1], ["목표", "var(--ok)", 1], ["막대: 가격대별 거래량(매물대)", "var(--accent)"]]));
+  box.append(svg, legend([["20일선", "#E0A800"], ["60일선", "#8A5CF6"], ["손절", "var(--bad)", 1], ["목표", "var(--ok)", 1], ["매물대 저항", "var(--accent)", 1], ["막대: 가격대별 거래량(매물대)", "var(--accent)"]]));
   return box;
 }
 
@@ -1011,7 +1016,7 @@ function holdPlan(h) {
     else lines.push(["손절", `${num(h["무효화"])}원`, `매수가 − 하루 평균 변동폭(ATR${h["ATR"] ? " " + num(h["ATR"]) + "원" : ""})과 구조 손절 중 가까운 쪽. 이탈 시 전량 정리 (${amt(h["무효화"], q)})`]);
     if (r1) {
       if (C >= r1) lines.push(["매도 ①", half > 0 ? `지금 ${half.toLocaleString()}주` : "지금 전량", `+1R(${num(r1)}원) 도달. 절반 익절 (${amt(C, half || q)}), 남은 물량 손절은 본전 이상으로`]);
-      else lines.push(["매도 ①", half > 0 ? `${num(r1)}원에서 ${half.toLocaleString()}주` : `${num(r1)}원에서 전량`, `+1R(손절폭만큼 상승)에서 절반 익절 (${amt(r1, half || q)}), 남은 물량 손절을 매수가로`]);
+      else lines.push(["매도 ①", half > 0 ? `${num(r1)}원에서 ${half.toLocaleString()}주` : `${num(r1)}원에서 전량`, `+1R(손절폭만큼 상승)에서 절반 익절 (${amt(r1, half || q)}), 남은 물량 손절을 매수가로${h["매물대저항"] && h["매물대저항"] > C && h["매물대저항"] < r1 ? ` · 그 전에 매물대 저항 ${num(h["매물대저항"])}원에서 막힐 수 있음` : ""}`]);
       if (half > 0) lines.push(["매도 ②", `나머지 ${(q - half).toLocaleString()}주`, `종가가 10일선${h["MA10"] ? ` (${num(h["MA10"])}원)` : ""} 아래로 내려오면 정리`]);
     }
     const sv0 = st.moved ? st.v : h["무효화"];
@@ -1024,13 +1029,14 @@ function holdPlan(h) {
     const st = hit1 || r1 ? Math.max(stop, B) : stop;     // 이미 +1R(손절폭만큼) 올랐거나 첫 목표에 닿았으면 어느 기간이든 본전 아래로 두지 않음
     const why = hit1 ? `${t1n} 도달` : "이미 +1R(처음 손절폭만큼) 상승";
     lines.push(["손절", `${num(st)}원${st > stop ? " (올림)" : ""}`, st > stop ? `${why}해서 손절을 ${stopWhy}(${num(stop)}원)에서 본전(매수가 ${num(B)}원)으로 올림 · 이후 새로 돌파한 고점 아래로 계속 올림 (${amt(st, q)})` : `${stopWhy}. 이탈 시 전량 정리 (${amt(st, q)})`]);
-    if (t1 && third > 0) lines.push(["매도 ①", hit1 ? `지금 ${third.toLocaleString()}주` : `${num(t1)}원에서 ${third.toLocaleString()}주`, `${t1n}${hit1 ? " 도달" : ""}: 1/3 익절 (${amt(hit1 ? C : t1, third)}), 손절을 본전으로`]);
+    const vz = h["매물대저항"], vpWarn = (p) => vz && vz > C && vz < p ? ` · 그 전에 매물대 저항 ${num(vz)}원에서 막힐 수 있음` : "";
+    if (t1 && third > 0) lines.push(["매도 ①", hit1 ? `지금 ${third.toLocaleString()}주` : `${num(t1)}원에서 ${third.toLocaleString()}주`, `${t1n}${hit1 ? " 도달" : ""}: 1/3 익절 (${amt(hit1 ? C : t1, third)}), 손절을 본전으로${hit1 ? "" : vpWarn(t1)}`]);
     if (third > 0) lines.push(["매도 ②", hit2 ? `지금 ${third.toLocaleString()}주` : `${num(t2)}원에서 ${third.toLocaleString()}주`, `${t2n}: 1/3 익절 (${amt(hit2 ? C : t2, third)})`]);
     lines.push(["나머지", `${(third > 0 ? q - 2 * third : q).toLocaleString()}주`, `종가가 ${maN}일선${maV ? ` (${num(maV)}원)` : ""} 아래로 내려오면 정리 · 최대 ${period}`]);
     return { lines, note: `참고 규칙(백테스트 검증 중) · ${period}`,
       rc: { stop: st, tgt: t2, marks: [...(t1 ? [{ p: t1, t: "①", k: "tgt" }] : []), { p: t2, t: "②", k: "tgt" }] } };
   };
-  plans["중기"] = longPlan("중기", h["1차저항"], "1차 저항", h["중기_목표"], "중기 목표", 20, h["MA20"], h["중기_손절"], (h["중기_근거"] || "").split(" · ")[1]?.replace("손절 ", "") || "구조 손절", "1~3개월");
+  plans["중기"] = longPlan("중기", h["1차저항"], `1차 목표(${h["1차목표근거"] || "단기 저항"})`, h["중기_목표"], "중기 목표", 20, h["MA20"], h["중기_손절"], (h["중기_근거"] || "").split(" · ")[1]?.replace("손절 ", "") || "구조 손절", "1~3개월");
   plans["장기"] = longPlan("장기", h["중기_목표"], "중기 목표", h["장기_목표"], "장기 목표(52주 고가)", 60, h["MA60"], h["장기_손절"], (h["장기_근거"] || "").split(" · ")[1]?.replace("손절 ", "") || "장기 손절", "6개월~1년");
   const box = el("div", "plan");
   const hh = el("div", "plan-h"); hh.append(el("b", null, `기간별 실행 계획 · 보유 ${q.toLocaleString()}주 · 내 시드 ${man(A)} 기준`));
@@ -1220,7 +1226,7 @@ function mergedCard(it, day) {
   cd.insertBefore(pl, cd.children[1]);
   { const c0 = it.primary.c, sr = day?.charts?.[c0["종목코드"]];
     const cc = candleChart(sr, [{ p: c0["무효화"], t: "손절", k: "stop" }, { p: c0["진입참고"], t: "진입", k: "buy" },
-      { p: c0["1차저항"], t: "1차 저항", k: "tgt" }, { p: c0["2차저항"], t: "2차 저항", k: "tgt" }]);
+      { p: c0["1차저항"], t: "1차 저항", k: "tgt" }, { p: c0["2차저항"], t: "2차 저항", k: "tgt" }, { p: c0["매물대저항"], t: "매물대 저항", k: "vp" }]);
     const fc = fold("candle", "차트 (90일 · 진입·손절·목표·매물대)", cc); if (fc) cd.insertBefore(fc, cd.children[2] || null); }
   const rg = regimeOf(day, it.primary.c["시장"]);
   if (rg) {
@@ -1687,12 +1693,17 @@ function renderHoldings(statsBox, append = false) {
       { const st = holdStop(h);
         if (st.moved) lvl("손절 (올림)", st.v, `${st.why} · 매수가 대비 ${pct(st.v / h["매수가"] - 1)} · 처음 ${num(h["무효화"])}원`);
         else lvl("손절 참고", h["무효화"], [pct(h["손절까지"]), short(ex0["합의_손절_규칙"])].filter(Boolean).join(" · ")); }
-      lvl(h["익절1R"] ? "1차 저항(참고)" : "익절 참고", h["1차저항"], [h["저항까지"] == null ? null : pct(h["저항까지"]), short(ex0["합의_목표_규칙"])].filter(Boolean).join(" · "));
+      lvl(`1차 목표 (${h["1차목표근거"] || "단기 저항"})`, h["1차저항"], [h["저항까지"] == null ? null : pct(h["저항까지"]), short(ex0["합의_목표_규칙"])].filter(Boolean).join(" · "));
       if (ex0["근접저항"]) k.append(lb), lb.after(el("small", "nearres", `바로 위 근접 저항 ${num(ex0["근접저항"])}원 (${pct(ex0["근접저항"] / h["종가"] - 1)}) — 3% 이내라 익절 참고에서는 건너뜀`));
       if (!lb.isConnected) k.append(lb);
+      if (h["매물대저항"]) {
+        const t1 = h["1차저항"], z = h["매물대저항"];
+        const rel = t1 ? (z < t1 ? ` · 1차 목표(${num(t1)})보다 아래라 먼저 막힐 수 있음` : ` · 1차 목표 위`) : "";
+        k.append(el("div", "vpnote", `매물대 저항 ${num(z)}~${num(h["매물대저항_상단"])}원 (현재가 대비 ${pct(z / h["종가"] - 1)})${rel}`));
+      }
       { const st = holdStop(h);
         const cc = candleChart(h["차트"], [{ p: st.v, t: st.moved ? "손절(올림)" : "손절", k: "stop" }, { p: h["매수가"], t: "매수", k: "buy" },
-          { p: h["1차저항"], t: "1차 저항", k: "tgt" }, { p: h["중기_목표"], t: "중기 목표", k: "tgt" },
+          { p: h["1차저항"], t: "1차 목표", k: "tgt" }, { p: h["중기_목표"], t: "중기 목표", k: "tgt" }, { p: h["매물대저항"], t: "매물대 저항", k: "vp" },
           ...(h["차트"]?.c?.length && Math.abs(h["종가"] / h["차트"].c.at(-1) - 1) > 0.002 ? [{ p: h["종가"], t: "현재", k: "cur" }] : [])]);
         const fc = fold("candle", "차트 (90일 · 손절·목표·매물대)", cc); if (fc) k.append(fc); }
       { const tr = tfRow(h, h["종가"], { hold: true, rg: h["국면"] }); if (tr) k.append(tr); const f = flowLine(h); if (f) k.append(f); const fn = finLine(h); if (fn) k.append(fn); }
@@ -1736,9 +1747,13 @@ function renderHoldings(statsBox, append = false) {
       const st = holdStop(h), tg = h["1차저항"] || h["중기_목표"], C = h["종가"];
       if (st.v && tg && C && tg > st.v) {
         const r = Math.max(0, Math.min(1, (C - st.v) / (tg - st.v)));
-        const bar = el("div", "hpos"); const mk = el("i"); mk.style.left = `${(r * 100).toFixed(1)}%`; bar.append(mk);
+        const bar = el("div", "hpos");
+        const B0 = Number(h["매수가"]) || 0, rb = B0 ? Math.max(0, Math.min(1, (B0 - st.v) / (tg - st.v))) : 0;
+        const fill = el("div", `fill ${C < B0 ? "loss" : ""}`); fill.style.width = `${(r * 100).toFixed(1)}%`; bar.append(fill);
+        if (B0 && B0 > st.v) { const bt = el("span", "buy"); bt.style.left = `${(rb * 100).toFixed(1)}%`; bt.title = `매수 ${num(B0)}`; bar.append(bt); }
+        const mk = el("i"); mk.style.left = `${(r * 100).toFixed(1)}%`; mk.title = `현재 ${num(C)}`; bar.append(mk);
         const lab = el("div", "hpos-l");
-        lab.append(el("span", "s", `손절 ${num(st.v)}${st.moved ? " (올림)" : ""}`), el("span", null, `현재 ${num(C)}`), el("span", "t", `${h["1차저항"] ? "1차 저항" : "목표"} ${num(tg)}`));
+        lab.append(el("span", "s", `손절 ${num(st.v)}${st.moved ? " (올림)" : ""}`), el("span", null, `현재 ${num(C)}`), el("span", "t", `${h["1차저항"] ? "1차 목표" : "목표"} ${num(tg)}`));
         k.append(bar, lab);
       }
       const open = OPEN_HOLD.has(h["종목코드"]);
@@ -2352,7 +2367,7 @@ function horizonTable(x, base, opt = {}) {
     if (opt.hold && HS?.moved) st = n === "단기" ? HS.v : Math.max(st || 0, HB);   // +1R 도달 후에는 어느 기간이든 본전 아래로 내리지 않음
     // 보유 종목: 실행 계획의 매도 지점(①②)을 같은 줄에 점으로 (단기 ① +1R / 중기 ① 1차 저항 ② 중기 목표 / 장기 ① 중기 목표 ② 장기 목표)
     const mk = !opt.hold ? [] : n === "단기" ? (x["익절1R"] ? [{ p: x["익절1R"], t: "①", k: "tgt" }]
-      : []) : n === "중기" ? [...(x["1차저항"] ? [{ p: x["1차저항"], t: "①", k: "tgt" }] : []), ...(tg ? [{ p: tg, t: "②", k: "tgt" }] : [])]
+      : []) : n === "중기" ? [...(x["1차저항"] ? [{ p: x["1차저항"], t: "①", k: "tgt" }] : []), ...(x["매물대저항"] ? [{ p: x["매물대저항"], t: "매물대", k: "vp" }] : []), ...(tg ? [{ p: tg, t: "②", k: "tgt" }] : [])]
       : [...(x["중기_목표"] ? [{ p: x["중기_목표"], t: "①", k: "tgt" }] : []), ...(tg ? [{ p: tg, t: "②", k: "tgt" }] : [])];
     rc.push({ label: n, stop: st, tgt: tg, marks: mk });
     const tr = el("tr", !opt.hold && fit[n] ? "rec" : null);

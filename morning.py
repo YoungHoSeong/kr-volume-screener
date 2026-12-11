@@ -101,7 +101,9 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
             ex = L.expert_levels(hist, h["매수가"], cfg)
             if ex["합의_손절"]:
                 lv["무효화"] = ex["합의_손절"]
+            row["1차목표근거"] = L.target_basis(ex.get("합의_목표_규칙")) if ex["합의_목표"] else "단기 저항"
             lv["1차저항"] = ex["합의_목표"] or lv["1차저항"]
+            row.update(L.volume_resistance(hist, close))
             lv["저항까지_현재가"] = round(lv["1차저항"] / close - 1, 4) if lv["1차저항"] else None
             row["전문가"] = ex
             mk = (markets or {}).get(t)
