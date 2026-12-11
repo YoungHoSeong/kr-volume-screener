@@ -103,6 +103,9 @@
   .seedline b { font-size: 16px; color: var(--ink); } .seedline small { font-size: 12px; } .seedline .logout { margin-left: auto; }
   .seednote { flex-basis: 100%; font-size: 12px; color: var(--ok); }
   .seednote.warn { color: var(--warn); }
+  .plan-tabs { display: flex; gap: 6px; margin: 8px 0 4px; }
+  .plan-tab { flex: 1; padding: 6px 0; border-radius: 8px; border: 1px solid var(--line, #2a3340); background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+  .plan-tab.on { background: var(--accent, #3b82f6); border-color: transparent; color: #fff; font-weight: 600; }
   .sect-n { font-size: 14px; color: var(--sub); font-weight: 600; }
   .pl-card { padding-top: 6px; } .pl-card .btwrap, .pl-card .rtab { margin-top: 0; } .pl-card .rtab tr:first-child th { border-top: 0; }
   .wgrp { margin-top: 20px; } .wgrp > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; font-size: 17px; }
@@ -768,27 +771,54 @@ function holdPlan(h) {
   if (!h["수량"] || !h["매수가"] || !h["종가"]) return null;
   if (!acct.isSet()) return null;          // 시드 미입력 안내는 목록 맨 위 배너 한 곳에서만
   const A = acct.get(), slot = SLOT[h["국면"]] ?? 0.20, B = h["매수가"], C = h["종가"], q = h["수량"];
+  const third = Math.floor(q / 3);
+  const W = (p) => `${p >= B ? "+" : "−"}${Math.abs(Math.round((p - B) * 1)).toLocaleString("ko-KR")}원/주`;
+  const amt = (p, n) => `${p >= B ? "+" : "−"}${Math.abs(Math.round((p - B) * n)).toLocaleString("ko-KR")}원`;
+  const plans = {};
+  { // 단기: 운영 규칙(백테스트 검증)
+    const lines = [], r1 = h["익절1R"], half = Math.floor(q / 2), st = holdStop(h);
+    if (st.moved) lines.push(["손절", `${num(st.v)}원 (올림)`, `+1R 도달로 처음 손절 ${num(h["무효화"])}원 → ${st.why} ${num(st.v)}원. 이 아래로 가도 손해 없음 (${amt(st.v, q)})`]);
+    else lines.push(["손절", `${num(h["무효화"])}원`, `매수가 − 하루 평균 변동폭(ATR${h["ATR"] ? " " + num(h["ATR"]) + "원" : ""})과 구조 손절 중 가까운 쪽. 이탈 시 전량 정리 (${amt(h["무효화"], q)})`]);
+    if (r1) {
+      if (C >= r1) lines.push(["매도 ①", half > 0 ? `지금 ${half.toLocaleString()}주` : "지금 전량", `+1R(${num(r1)}원) 도달. 절반 익절 (${amt(C, half || q)}), 남은 물량 손절은 본전 이상으로`]);
+      else lines.push(["매도 ①", half > 0 ? `${num(r1)}원에서 ${half.toLocaleString()}주` : `${num(r1)}원에서 전량`, `+1R(손절폭만큼 상승)에서 절반 익절 (${amt(r1, half || q)}), 남은 물량 손절을 매수가로`]);
+      if (half > 0) lines.push(["매도 ②", `나머지 ${(q - half).toLocaleString()}주`, `종가가 10일선${h["MA10"] ? ` (${num(h["MA10"])}원)` : ""} 아래로 내려오면 정리`]);
+    }
+    plans["단기"] = { lines, note: "백테스트로 검증된 운영 규칙 · 3~20거래일" };
+  }
+  const longPlan = (tag, t1, t1n, t2, t2n, maN, maV, stop, stopWhy, period) => {
+    if (!t2 || !stop) return null;
+    const lines = [], hit1 = t1 && C >= t1, hit2 = C >= t2;
+    const st = hit1 ? Math.max(stop, B) : stop;
+    lines.push(["손절", `${num(st)}원${hit1 && st > stop ? " (올림)" : ""}`, hit1 && st > stop ? `${t1n} 도달로 손절을 본전(매수가 ${num(B)}원) 이상으로 올림 · 이후 새로 돌파한 고점 아래로 계속 올림 (${amt(st, q)})` : `${stopWhy}. 이탈 시 전량 정리 (${amt(st, q)})`]);
+    if (t1 && third > 0) lines.push(["매도 ①", hit1 ? `지금 ${third.toLocaleString()}주` : `${num(t1)}원에서 ${third.toLocaleString()}주`, `${t1n}${hit1 ? " 도달" : ""}: 1/3 익절 (${amt(hit1 ? C : t1, third)}), 손절을 본전으로`]);
+    if (third > 0) lines.push(["매도 ②", hit2 ? `지금 ${third.toLocaleString()}주` : `${num(t2)}원에서 ${third.toLocaleString()}주`, `${t2n}: 1/3 익절 (${amt(hit2 ? C : t2, third)})`]);
+    lines.push(["나머지", `${(third > 0 ? q - 2 * third : q).toLocaleString()}주`, `종가가 ${maN}일선${maV ? ` (${num(maV)}원)` : ""} 아래로 내려오면 정리 · 최대 ${period}`]);
+    return { lines, note: `참고 규칙(백테스트 검증 중) · ${period}` };
+  };
+  plans["중기"] = longPlan("중기", h["1차저항"], "1차 저항", h["중기_목표"], "중기 목표", 20, h["MA20"], h["중기_손절"], (h["중기_근거"] || "").split(" · ")[1]?.replace("손절 ", "") || "구조 손절", "1~3개월");
+  plans["장기"] = longPlan("장기", h["중기_목표"], "중기 목표", h["장기_목표"], "장기 목표(52주 고가)", 60, h["MA60"], h["장기_손절"], (h["장기_근거"] || "").split(" · ")[1]?.replace("손절 ", "") || "장기 손절", "6개월~1년");
   const box = el("div", "plan");
-  const lines = [];
-  const r1 = h["익절1R"], half = Math.floor(q / 2);
-  const st = holdStop(h);
-  if (st.moved) lines.push(["손절", `${num(st.v)}원 (올림)`, `+1R 도달로 처음 손절 ${num(h["무효화"])}원 → ${st.why} ${num(st.v)}원으로 올림. 이 아래로 가도 손해 없이 정리 (매수가 ${num(B)}원 대비 ${pct(st.v / B - 1)})`]);
-  else lines.push(["손절", `${num(h["무효화"])}원`, `매수가 − 하루 평균 변동폭(ATR${h["ATR"] ? " " + num(h["ATR"]) + "원" : ""})과 구조 손절 중 가까운 쪽. 이탈 시 전량 정리`]);
-  if (r1) {
-    if (C >= r1) lines.push(["매도 ①", half > 0 ? `지금 ${half.toLocaleString()}주` : "지금 전량", `+1R(${num(r1)}원) 도달. 절반 익절하고 남은 물량 손절을 매수가 ${num(B)}원으로`]);
-    else lines.push(["매도 ①", half > 0 ? `${num(r1)}원에서 ${half.toLocaleString()}주` : `${num(r1)}원에서 전량`, "+1R(손절폭만큼 상승)에서 절반 익절, 남은 물량 손절을 매수가로"]);
-    if (half > 0) lines.push(["매도 ②", `나머지 ${(q - half).toLocaleString()}주`, `종가가 10일선${h["MA10"] ? ` (${num(h["MA10"])}원)` : ""} 아래로 내려오면 정리`]);
-  }
-  lines.push(["추가매수", "하지 않음", "단기 스윙 규칙은 한 번에 사고 나눠 팝니다. 물타기·불타기 없음"]);
-  const tb = el("table", "plan-t");
-  for (const [a, b, d] of lines) {
-    const tr = el("tr"); tr.append(el("th", "down", a));
-    const td = el("td"); td.append(el("b", null, b)); td.append(el("small", null, d)); tr.append(td); tb.append(tr);
-  }
-  const hh = el("div", "plan-h"); hh.append(el("b", null, `단기 스윙 대응 · 내 시드 ${man(A)} 기준`));
+  const hh = el("div", "plan-h"); hh.append(el("b", null, `기간별 실행 계획 · 보유 ${q.toLocaleString()}주 · 내 시드 ${man(A)} 기준`));
   hh.append(el("span", null, `이 종목 매수금액 ${won(B * q)} = 시드의 ${(B * q / A * 100).toFixed(1)}% (${h["국면"] || ""} 상한 ${Math.round(slot * 100)}%)${acct.short() ? ` · 입력한 시드 ${man(acct.raw())}가 보유 금액보다 작아 ${man(A)}로 계산` : ""}`));
   box.append(hh);
-  box.append(tb);
+  const tabs = el("div", "plan-tabs"), body = el("div");
+  const show = (n) => {
+    [...tabs.children].forEach((b) => b.classList.toggle("on", b.dataset.n === n));
+    const pl = plans[n]; body.replaceChildren();
+    if (!pl) { body.append(el("small", "basis", `${n} 목표·손절을 계산할 수 없어 계획이 없습니다 (위 저항·지지 부족)`)); return; }
+    const tb = el("table", "plan-t");
+    for (const [a, b2, d] of pl.lines) {
+      const tr = el("tr"); tr.append(el("th", "down", a));
+      const td = el("td"); td.append(el("b", null, b2)); td.append(el("small", null, d)); tr.append(td); tb.append(tr);
+    }
+    const tr = el("tr"); tr.append(el("th", "down", "추가매수")); const td = el("td"); td.append(el("b", null, "하지 않음")); td.append(el("small", null, "한 번에 사고 나눠 팝니다. 물타기·불타기 없음")); tr.append(td); tb.append(tr);
+    body.append(tb); body.append(el("small", "basis", pl.note));
+  };
+  for (const n of ["단기", "중기", "장기"]) {
+    const b2 = el("button", "plan-tab", n); b2.type = "button"; b2.dataset.n = n; b2.onclick = () => show(n); tabs.append(b2);
+  }
+  box.append(tabs); box.append(body); show("단기");
   return box;
 }
 
