@@ -33,6 +33,7 @@ import pandas as pd
 import expert_rules as E
 import leaders as LD
 import levels as L
+import leading as LG
 import screener as S
 
 HOLDS = (5, 10, 20)
@@ -141,6 +142,7 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
     sum10 = comb.sum(axis=1)
     ratio = (sum10.reindex(uni.index) / uni["시가총액"].astype(float)).fillna(0)
     pre["bottom"] = uni[(v >= 1_000_000_000) & (c > -2)].index
+    pre["lead"] = uni[(v >= 3_000_000_000) & (c > -3) & (c < 5)].index          # 선행 신호(VCP·스퀴즈·OBV): 큰 캔들 전 자리
     pre["quiet"] = uni[(v >= cfg.q_min_value) & (streak.reindex(uni.index).fillna(0) >= cfg.q_min_streak)
                        & (ratio >= cfg.q_min_flow_ratio)].index
 
@@ -207,6 +209,20 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
                                 "계획_진입": float(blv["진입참고"]), "계획_손절": float(blv["무효화"]),
                                 "계획_목표": float(blv["1차저항"]), "계획_손익비": blv["손익비_진입참고"],
                                 "계획_통과": bool(blv["손익비_통과"]), **flags})
+        if t in pre["lead"]:                                     # 선행 신호 3종 (leading.py)
+            for ld in LG.detect(hh):
+                try:
+                    r0 = {**row, **S.price_levels(row)}
+                    r0["진입참고"], r0["무효화"] = row["종가"], ld["손절"]
+                    plv = {**r0, **L.candidate_levels(hh, r0, cfg)}
+                    plan = {"계획_진입": float(plv["진입참고"]), "계획_손절": float(plv["무효화"]),
+                            "계획_목표": float(plv["1차저항"]) if plv.get("1차저항") else None,
+                            "계획_손익비": plv.get("손익비_진입참고"), "계획_통과": bool(plv.get("손익비_통과"))}
+                except Exception:  # noqa: BLE001
+                    plan = {"계획_통과": False}
+                out.append({"날짜": d, "전략": ld["전략"], "종목코드": t, "종목명": row["종목명"], "시장": row["시장"],
+                            "총점": ld["점수"], "신호종가": row["종가"], "손절가": float(ld["손절"]), "패턴": ld["근거"],
+                            **plan, **flags})
         for key, (rej, sc) in checks.items():
             if t not in pre[key]:
                 continue
@@ -1095,7 +1111,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         "기준선": {f"{n}일": round(float(v.mean()), 4) if len(v) else None for n, v in base_ret.items()},
         "전략": {},
     }
-    for key in ("surge", "quiet", "dryup", "reversal", "pullback", "shot", "bottom", "bottom_tb", "base"):
+    for key in ("surge", "quiet", "dryup", "reversal", "pullback", "shot", "bottom", "bottom_tb", "base", "vcp", "squeeze", "obv"):
         sub = res[res["전략"] == key] if not res.empty else res
         st = stats(sub)
         if len(sub):
@@ -1134,7 +1150,8 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
             allsig = gi["apply"](allsig)
         TWO = ("pullback", "dryup")
         EX = {"pullback": {"mode": "trail", "hold": 40}, "dryup": {"mode": "target", "hold": 5}}
-        NB = ("bottom", "bottom_tb", "base")
+        LEAD = ("vcp", "squeeze", "obv")                       # 선행 신호는 28~31번에서만 (기존 시나리오 결과 유지)
+        NB = ("bottom", "bottom_tb", "base") + LEAD
         scen = [("1 지금 규칙", {"exclude": NB}), ("2 슈팅 제외", {"exclude": ("shot",) + NB}),
                 ("3 눌림목+고갈후증가", {"only": TWO}),
                 ("4 3번+시장필터", {"only": TWO, "mkt_ma": 60}),
@@ -1157,6 +1174,10 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
                 ("25 단기 스윙 C (장대양봉 종가 전량 익절)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "C"}),
                 ("26 16번 + 하락장 속 '전환 시도'면 눌림목 매수", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "turn_try": True}),
                 ("27 미장 급락 다음날 갭하락 시초가 매수(업종·테마 상승)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "us_crash": True, "rr_gate": False}),
+                ("28 VCP(변동성 수축) 단기 스윙", {"only": ("vcp",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
+                ("29 볼린저 스퀴즈 단기 스윙", {"only": ("squeeze",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
+                ("30 OBV 매집 다이버전스 단기 스윙", {"only": ("obv",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
+                ("31 16번 + 선행 신호 3종 추가", {"exclude": ("shot", "bottom", "bottom_tb", "base"), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("16 단기 스윙 A (8-집중 기반, +1R 절반·10일선)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("17 단기 스윙 B (8-집중 기반, 1차 저항 전량)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "B"}),
                 ("16-7 단기 스윙 A (눌림목+고갈후증가)", {"only": TWO, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
@@ -1167,7 +1188,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
                 ("9-1 돌파 진입(국면 무관)", {"only": ("bottom",), "rr_gate": False}),
                 ("10-1 넥라인 눌림 진입(국면 무관)", {"only": ("bottom_tb",), "rr_gate": False}),
                 ("11-1 바닥 다짐(국면 무관)", {"only": ("base",), "rr_gate": False}),
-                ("12 8번 + 넥라인 눌림 진입", {"exclude": ("shot", "bottom", "base"), "regime": True, "slots": SPREAD_SLOTS}),
+                ("12 8번 + 넥라인 눌림 진입", {"exclude": ("shot", "bottom", "base") + LEAD, "regime": True, "slots": SPREAD_SLOTS}),
                 ("13 8번 + RS 70 이상만", {"exclude": ("shot",) + NB, "regime": True, "slots": SPREAD_SLOTS, "min_rs": 70}),
                 ("14 8번 + 주도주만", {"exclude": ("shot",) + NB, "regime": True, "slots": SPREAD_SLOTS, "leaders_only": True}),
                 ("15 7번 + RS 70 이상만", {"only": TWO, "regime": True, "slots": SPREAD_SLOTS, "min_rs": 70})]
