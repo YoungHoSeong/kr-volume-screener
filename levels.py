@@ -224,3 +224,46 @@ def entry_plan(key: str, r: dict) -> dict:
     if close <= px * 1.02:
         return {"진입참고": round(close), "진입근거": f"{src}({px:,.0f}원) 바로 위 — 지금 구간", "진입상태": "지금 구간"}
     return {"진입참고": round(px * 1.005), "진입근거": f"{src}({px:,.0f}원)까지 눌림 대기", "진입상태": "대기"}
+
+
+def horizon_levels(h: pd.DataFrame, r: dict) -> dict:
+    """기간별 목표·손절 (단기 = 운영 규칙, 중기·장기 = 참고)
+    단기(3~20거래일): 목표 = 1차 저항(없으면 +1R), 손절 = 스윙 손절(진입가 − ATR)
+    중기(1~3개월):   목표 = 2차 저항(없으면 120일 고가), 손절 = 구조 손절(전문가 규칙 합의선)
+    장기(6개월~1년): 목표 = 52주 고가(진입가 +10% 넘을 때, 아니면 신고가 구간 +30% 참고),
+                     손절 = 200일선 −3%(진입가 아래일 때, 최대 −20%) / 200일선 아래 종목은 −15%"""
+    try:
+        e = float(r.get("진입참고") or r["종가"])
+    except Exception:  # noqa: BLE001
+        return {}
+    c = h["종가"].astype(float)
+    out = {}
+
+    def put(tag, tgt, stop, why_t, why_s, period):
+        if not tgt or not stop or not (stop < e < tgt):
+            return
+        out[f"{tag}_목표"], out[f"{tag}_손절"] = round(tgt), round(stop)
+        out[f"{tag}_손익비"] = round((tgt - e) / (e - stop), 2)
+        out[f"{tag}_근거"] = f"{why_t} · 손절 {why_s} · {period}"
+
+    sw = r.get("스윙손절") or r.get("무효화")
+    t1 = r.get("1차저항") or (e + (e - float(sw)) if sw else None)
+    put("단기", t1, sw, "1차 저항" if r.get("1차저항") else "+1R", "진입가−ATR", "3~20거래일")
+    t2 = r.get("2차저항")
+    why2 = r.get("2차근거") or "2차 저항"
+    if not t2 or (t1 and t2 < float(t1) * 1.03):
+        hi120 = float(h["고가"].astype(float).tail(120).max())
+        t2, why2 = (hi120, "120일 고가") if not t1 or hi120 >= float(t1) * 1.03 else (None, "")
+    put("중기", t2, r.get("무효화"), why2, "구조 손절", "1~3개월")
+    hi52 = float(h["고가"].astype(float).tail(250).max())
+    t3, why3 = (hi52, "52주 고가") if hi52 >= e * 1.10 else (e * 1.30, "신고가 구간 +30% 참고")
+    base = float(t2 or t1 or e)
+    if t3 < base * 1.03:
+        t3, why3 = max(base * 1.15, e * 1.30), "신고가 구간 참고(+30% 또는 중기 목표 +15%)"
+    ma200 = float(c.rolling(200).mean().iloc[-1]) if len(c) >= 200 else None
+    if ma200 and ma200 < e:
+        s3, whys = max(ma200 * 0.97, e * 0.80), "200일선 −3%"
+    else:
+        s3, whys = e * 0.85, "200일선 아래라 −15%"
+    put("장기", t3, s3, why3, whys, "6개월~1년")
+    return out

@@ -81,6 +81,14 @@
   .rg-tf .tf span { display: block; font-size: 11px; color: var(--sub); } .rg-tf .tf b { display: block; font-size: 15px; margin-top: 2px; }
   .rg-tf .tf small { font-size: 11px; color: var(--faint); }
   .rg-tf .tf.up b { color: var(--up); } .rg-tf .tf.down b { color: var(--down); }
+  .hz { margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; padding: 4px 12px 10px; }
+  .hz-t { width: 100%; border-collapse: collapse; font-size: 13px; }
+  .hz-t th { font-size: 11px; color: var(--sub); font-weight: 600; text-align: left; padding: 8px 4px 6px; }
+  .hz-t th.n, .hz-t td.n { text-align: right; } .hz-t td { padding: 7px 4px; border-top: 1px solid var(--line); vertical-align: top; white-space: pre-line; }
+  .hz-t td small { display: block; font-size: 11px; color: var(--faint); } .hz-t td.up { color: var(--up); } .hz-t td.down { color: var(--down); }
+  .hz-f { font-size: 11px; color: var(--sub); line-height: 1.5; margin-top: 6px; }
+  .hz-h { padding: 8px 4px 2px; } .hz-h b { display: block; font-size: 14px; } .hz-h span { font-size: 12px; color: var(--sub); }
+  .hz-t tr.rec td { background: color-mix(in srgb, var(--ok) 10%, transparent); } .hz-t tr.rec td:first-child b::after { content: " 추천"; font-size: 10px; color: var(--ok); }
   .rg-tf.tf-stock { margin-top: 10px; gap: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   .rg-tf.tf-stock .tf { display: flex; align-items: baseline; gap: 6px; padding: 7px 10px; border: 0; border-radius: 0; background: transparent; }
   .rg-tf.tf-stock .tf + .tf { border-left: 1px solid var(--line); }
@@ -913,7 +921,7 @@ function mergedCard(it, day) {
     const c0 = it.primary.c, mk = c0["시장"] === "KOSPI" ? "코스피" : c0["시장"] === "KOSDAQ" ? "코스닥" : c0["시장"];
     const rl = el("div", `rr regline ${rg["국면"] === "하락장" ? "bad" : ""}`, `시장(${mk} 지수) ${rg["국면"]} → ${rg["대응"]}`);
     cd.insertBefore(rl, cd.children[2]);
-    { const tr = tfRow(c0); if (tr) cd.insertBefore(tr, cd.children[3]); }
+    { const tr = tfRow(c0, c0["진입참고"], { rg: rg["국면"] }); if (tr) cd.insertBefore(tr, cd.children[3]); }
     if (c0["업종추세"] || c0["상승테마"]) {
       const up = c0["업종추세"] === "상승" || c0["상승테마"];
       const own = el("div", `rr regline ${up ? "good" : ""}`, `종목 흐름: 업종 ${c0["업종"] || ""} ${c0["업종추세"] || "-"}${c0["상승테마"] ? ` · 상승 테마 ${c0["상승테마"]}` : " · 상승 테마 없음"}${up && rg["국면"] === "하락장" ? " → 지수는 하락장이지만 섹터·테마는 상승 흐름" : ""}`);
@@ -1333,7 +1341,7 @@ function renderHoldings(statsBox, append = false) {
       lvl(h["익절1R"] ? "1차 저항(참고)" : "익절 참고", h["1차저항"], [h["저항까지"] == null ? null : pct(h["저항까지"]), short(ex0["합의_목표_규칙"])].filter(Boolean).join(" · "));
       if (ex0["근접저항"]) k.append(lb), lb.after(el("small", "nearres", `바로 위 근접 저항 ${num(ex0["근접저항"])}원 (${pct(ex0["근접저항"] / h["종가"] - 1)}) — 3% 이내라 익절 참고에서는 건너뜀`));
       if (!lb.isConnected) k.append(lb);
-      { const tr = tfRow(h); if (tr) k.append(tr); const f = flowLine(h); if (f) k.append(f); }
+      { const tr = tfRow(h, h["종가"], { hold: true, rg: h["국면"] }); if (tr) k.append(tr); const f = flowLine(h); if (f) k.append(f); }
       if (h["국면"]) k.append(el("div", `rr regline ${h["국면"] === "하락장" ? "bad" : ""}`, `${h["시장"] || ""} ${h["국면"]} → ${h["익절방식"] || ""}${h["익절1R"] ? ` · +1R ${num(h["익절1R"])}원 절반 익절 → 10일선 이탈 정리` : ""}`));
       { const hp = holdPlan(h); if (hp) k.append(hp); }
       const g = el("dl", "grid");
@@ -1425,7 +1433,7 @@ function renderMorning(statsBox, append = false) {
     lvl("1차 저항", n["1차저항"], n["1차저항"] ? `진입가 대비 ${pct(n["1차저항"] / n["진입참고"] - 1)}` : null);
     k.append(lb);
     if (n["진입근거"]) k.append(el("div", `zone ${n["진입상태"] === "지금 구간" ? "go" : "wait"}`, `진입 자리: ${n["진입근거"]}`));
-    { const tr = tfRow(n); if (tr) k.append(tr); const f = flowLine(n); if (f) k.append(f); }
+    { const tr = tfRow(n, n["진입참고"], { rg: n["국면"] }); if (tr) k.append(tr); const f = flowLine(n); if (f) k.append(f); }
     { const sz = sizing(n["진입참고"], n["무효화"], { t1: n["1차저항"], t2: n["2차저항"], sw: n["스윙손절"], atr: n["ATR"], rg: n["국면"] }); if (sz) k.append(sz); }
     if (n["국면"]) k.append(el("div", `rr regline ${n["국면"] === "하락장" ? "bad" : ""}`, `${n["국면"]} → ${n["대응"] || ""}`));
     if (n["고수조건"]) { const v = verifiedConds(n["전략"]); const tg = el("div", "xtags"); String(n["고수조건"]).split(",").filter(Boolean).forEach((x) => tg.append(el("span", v.includes(x) ? "tag ver" : "tag ok", v.includes(x) ? `${x} ✓검증` : x))); k.append(tg); }
@@ -1919,8 +1927,9 @@ function paperLists(l, a, led) {
   if (DATA.paper?.["갱신"]) l.append(el("div", "rr", `갱신 ${DATA.paper["갱신"]}`));
 }
 
-function tfRow(x) {
-  // 종목 단기(20일선)·중기(20·60일선)·장기(200일선) 추세 세 칸
+function tfRow(x, base, opt = {}) {
+  // 기간별 추세·목표·손절 (단기 = 운영 규칙, 중기·장기 = 참고). 목표가 없으면 추세 세 칸만
+  if (x && (x["단기_목표"] || x["중기_목표"] || x["장기_목표"])) return horizonTable(x, base, opt);
   if (!x || !(x["단기추세"] || x["중기추세"] || x["장기추세"])) return null;
   const cls = (v) => /상승/.test(v || "") ? "up" : /하락/.test(v || "") ? "down" : "flat";
   const tf = el("div", "rg-tf tf-stock");
@@ -1928,6 +1937,44 @@ function tfRow(x) {
     const c = el("div", `tf ${cls(v)}`); c.append(el("span", null, n)); c.append(el("b", null, v || "-")); c.append(el("small", null, b)); tf.append(c);
   });
   return tf;
+}
+
+function horizonTable(x, base, opt = {}) {
+  // opt.hold: 보유 종목(수량 = 실제 보유 수량), opt.rg: 지수 국면(비중 상한)
+  const b = Number(base || x["진입참고"] || x["종가"]);
+  const pc = (v) => v && b ? `${v >= b ? "+" : ""}${((v / b - 1) * 100).toFixed(1)}%` : "";
+  const cls = (v) => /상승/.test(v || "") ? "up" : /하락/.test(v || "") ? "down" : "";
+  const A = acct.isSet() ? acct.get() : 0, slot = SLOT[opt.rg] ?? 0.20;
+  const qty = (st) => {                                       // 기간별 손절폭에 맞춘 수량 (손실 2%·비중 상한)
+    if (opt.hold) return Number(x["수량"]) || 0;
+    if (!A || !st || st >= b) return 0;
+    return Math.max(0, Math.min(Math.floor(A * 0.02 / (b - st)), Math.floor(A * slot / b)));
+  };
+  const W = (v) => `${v >= 0 ? "+" : "−"}${Math.abs(Math.round(v)).toLocaleString("ko-KR")}원`;
+  // 추천 기간: 백테스트로 검증된 건 단기 스윙. 중기·장기 추세가 모두 상승이면 중기 보유를 '고려'로 표시
+  const midOk = /상승/.test(x["중기추세"] || "") && /상승/.test(x["장기추세"] || "");
+  const box = el("div", "hz");
+  const head = el("div", "hz-h");
+  head.append(el("b", null, opt.hold ? "기간별 대응" : "추천: 단기 스윙"));
+  head.append(el("span", null, opt.hold ? "단기는 운영 규칙, 중기·장기는 참고" : midOk ? "백테스트로 검증된 기간 · 중기·장기 추세도 상승이라 중기 보유도 고려할 만함" : "백테스트로 검증된 기간 · 중기·장기는 참고"));
+  box.append(head);
+  const tb = el("table", "hz-t"); const hr = el("tr");
+  [["기간", ""], ["추세", ""], ["목표", "n"], ["손절", "n"], ["손익비", "n"]].forEach(([h, c]) => hr.append(el("th", c || null, h))); tb.append(hr);
+  for (const [n, per] of [["단기", "3~20일"], ["중기", "1~3개월"], ["장기", "6개월~1년"]]) {
+    const tg = x[`${n}_목표`], st = x[`${n}_손절`], q = qty(st);
+    const tr = el("tr", n === "단기" && !opt.hold ? "rec" : null);
+    const c0 = el("td"); c0.append(el("b", null, n)); c0.append(el("small", null, per + (q ? `\n${q.toLocaleString()}주` : ""))); tr.append(c0);
+    tr.append(el("td", cls(x[`${n}추세`]), x[`${n}추세`] || "-"));
+    tr.append(el("td", "n up", tg ? `${num(tg)}\n${pc(tg)}${q ? "\n" + W(q * (tg - b)) : ""}` : "-"));
+    tr.append(el("td", "n down", st ? `${num(st)}\n${pc(st)}${q ? "\n" + W(-q * (b - st)) : ""}` : "-"));
+    tr.append(el("td", "n", x[`${n}_손익비`] != null ? `${x[`${n}_손익비`]}:1` : "-"));
+    tb.append(tr);
+  }
+  box.append(tb);
+  const why = ["단기", "중기", "장기"].filter((n) => x[`${n}_근거`]).map((n) => `${n}: ${x[`${n}_근거`]}`).join(" / ");
+  const qnote = opt.hold ? `보유 ${Number(x["수량"] || 0).toLocaleString()}주 기준 금액` : A ? `수량은 내 시드 ${man(A)} 기준(손실 2%·비중 상한 ${Math.round(slot * 100)}%), 기간마다 손절폭이 달라 수량도 다름` : "내 시드를 입력하면 기간별 수량과 손익 금액이 나옵니다";
+  box.append(el("div", "hz-f", `기준가 ${num(b)}원 · ${qnote}${why ? " · " + why : ""}`));
+  return box;
 }
 
 function flowLine(x) {

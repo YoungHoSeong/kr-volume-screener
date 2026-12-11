@@ -122,6 +122,10 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
             try:
                 import groups as G
                 row.update(G.horizons(hist["종가"]))
+                row.update(L.horizon_levels(hist, {"진입참고": close, "종가": close, "1차저항": row.get("1차저항"),
+                                                   "2차저항": lv.get("2차저항"), "2차근거": lv.get("2차근거"),
+                                                   "무효화": float(ex.get("합의_손절") or lv["무효화"]) if (ex.get("합의_손절") or 0) < close else None,
+                                                   "스윙손절": lv["무효화"] if lv["무효화"] < close else None}))
             except Exception:  # noqa: BLE001
                 pass
             row.update({
@@ -211,7 +215,8 @@ def near_entry(day_dir: Path, held: set[str], passed: list[str], verdicts: dict,
                     "고수조건": nz(r.get("고수조건")), "목표근거": lv.get("목표근거"),
                     "진입근거": nz(r.get("진입근거")), "진입상태": nz(r.get("진입상태")),
                     "테마": nz(r.get("테마")), "업종추세": nz(r.get("업종추세")),
-                    "단기추세": nz(r.get("단기추세")), "중기추세": nz(r.get("중기추세")), "장기추세": nz(r.get("장기추세")), "상승테마": nz(r.get("상승테마")),
+                    "단기추세": nz(r.get("단기추세")), "중기추세": nz(r.get("중기추세")), "장기추세": nz(r.get("장기추세")),
+                    **{f"{a}_{b}": nz(r.get(f"{a}_{b}")) for a in ("단기", "중기", "장기") for b in ("목표", "손절", "손익비", "근거")}, "상승테마": nz(r.get("상승테마")),
                     "섹터테마_통과": nz(r.get("섹터테마_통과")),
                     "ATR": nz(lv.get("ATR") or r.get("ATR")), "스윙손절": nz(lv.get("스윙손절") or r.get("스윙손절")),
                     "스윙1R": nz(lv.get("스윙1R") or r.get("스윙1R")),
