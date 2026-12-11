@@ -749,6 +749,16 @@ function sizing(entry, stop, o = {}) {
   if (o.t1) box.append(el("div", "plan-f", `참고: 1차 저항 ${num(o.t1)}원${o.t2 ? ` · 2차 저항 ${num(o.t2)}원` : ""}. 백테스트(1천만원)에서 이 규칙이 상승장·하락장 두 구간 모두 플러스였습니다.`));
   return box;
 }
+function holdStop(h) {
+  // 보유 종목의 지금 손절가: +1R 도달 전에는 처음 손절, 도달 후에는 매수가(본전)와 돌파한 옛 고점·매물대 지지 중 높은 값
+  const B = h["매수가"], C = h["종가"], r1 = h["익절1R"], s0 = h["무효화"];
+  const hit = r1 && C >= r1 || (h["추적손절"] && s0 && h["추적손절"] > s0);
+  if (!hit || !B) return { v: s0, why: null, moved: false };
+  let v = B, why = "매수가(본전)";
+  if (h["추적손절"] && h["추적손절"] > v && h["추적손절"] < C) { v = h["추적손절"]; why = (h["추적손절근거"] || "").replace(" (+1R 도달 후 올린 손절)", ""); }
+  return { v, why, moved: true };
+}
+
 function holdPlan(h) {
   if (!h["수량"] || !h["매수가"] || !h["종가"]) return null;
   if (!acct.isSet()) return null;          // 시드 미입력 안내는 목록 맨 위 배너 한 곳에서만
@@ -756,7 +766,9 @@ function holdPlan(h) {
   const box = el("div", "plan");
   const lines = [];
   const r1 = h["익절1R"], half = Math.floor(q / 2);
-  lines.push(["손절", `${num(h["무효화"])}원`, `매수가 − 하루 평균 변동폭(ATR${h["ATR"] ? " " + num(h["ATR"]) + "원" : ""})과 구조 손절 중 가까운 쪽. 이탈 시 전량 정리`]);
+  const st = holdStop(h);
+  if (st.moved) lines.push(["손절", `${num(st.v)}원 (올림)`, `+1R 도달로 처음 손절 ${num(h["무효화"])}원 → ${st.why} ${num(st.v)}원으로 올림. 이 아래로 가도 손해 없이 정리 (매수가 ${num(B)}원 대비 ${pct(st.v / B - 1)})`]);
+  else lines.push(["손절", `${num(h["무효화"])}원`, `매수가 − 하루 평균 변동폭(ATR${h["ATR"] ? " " + num(h["ATR"]) + "원" : ""})과 구조 손절 중 가까운 쪽. 이탈 시 전량 정리`]);
   if (r1) {
     if (C >= r1) lines.push(["매도 ①", half > 0 ? `지금 ${half.toLocaleString()}주` : "지금 전량", `+1R(${num(r1)}원) 도달. 절반 익절하고 남은 물량 손절을 매수가 ${num(B)}원으로`]);
     else lines.push(["매도 ①", half > 0 ? `${num(r1)}원에서 ${half.toLocaleString()}주` : `${num(r1)}원에서 전량`, "+1R(손절폭만큼 상승)에서 절반 익절, 남은 물량 손절을 매수가로"]);
@@ -1345,7 +1357,9 @@ function renderHoldings(statsBox, append = false) {
       lvl(String(h["가격기준"] || "").includes("장중") ? "현재가" : "종가", h["종가"], pct(h["전일대비"]));
       const ex0 = h["전문가"] || {};
       const short = r => r ? r.replace(/\s*\(.*\)/, "").replace("오닐 7~8% 손절·20~25% 익절", "오닐 규칙") : "";
-      lvl("손절 참고", h["무효화"], [pct(h["손절까지"]), short(ex0["합의_손절_규칙"])].filter(Boolean).join(" · "));
+      { const st = holdStop(h);
+        if (st.moved) lvl("손절 (올림)", st.v, `${st.why} · 매수가 대비 ${pct(st.v / h["매수가"] - 1)} · 처음 ${num(h["무효화"])}원`);
+        else lvl("손절 참고", h["무효화"], [pct(h["손절까지"]), short(ex0["합의_손절_규칙"])].filter(Boolean).join(" · ")); }
       lvl(h["익절1R"] ? "1차 저항(참고)" : "익절 참고", h["1차저항"], [h["저항까지"] == null ? null : pct(h["저항까지"]), short(ex0["합의_목표_규칙"])].filter(Boolean).join(" · "));
       if (ex0["근접저항"]) k.append(lb), lb.after(el("small", "nearres", `바로 위 근접 저항 ${num(ex0["근접저항"])}원 (${pct(ex0["근접저항"] / h["종가"] - 1)}) — 3% 이내라 익절 참고에서는 건너뜀`));
       if (!lb.isConnected) k.append(lb);

@@ -123,7 +123,7 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
             trail_stop, trail_why = (lv["무효화"] if lv["무효화"] < close else None), "진입가−ATR"
             if row.get("익절1R") and close >= row["익절1R"]:
                 sp_, sn_ = L.support_stop(hist, close, a22, 0) if a22 else (None, "")
-                cand_ = [(buy, "매수가(본전)")] + ([(sp_, sn_)] if sp_ and sp_ < close else []) + [(row["MA10"], "10일선")]
+                cand_ = [(buy, "매수가(본전)")] + ([(sp_, sn_)] if sp_ and sp_ < close else [])   # 10일선은 '종가 이탈 시 정리' 규칙으로 따로
                 cand_ = [x for x in cand_ if x[0] < close]
                 if cand_:
                     trail_stop, trail_why = max(cand_, key=lambda x: x[0])
