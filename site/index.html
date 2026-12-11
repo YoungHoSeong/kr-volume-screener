@@ -356,6 +356,7 @@
   /* 화면 구조: 휴대폰은 하단 탭 바, PC는 상단 5칸 */
   .seg { grid-template-columns: repeat(5, 1fr); }
   .seg button { font-size: 14px; position: relative; }
+  .seg button .badge.good { background: var(--ok); }
   .seg button .badge { display: inline-block; min-width: 16px; padding: 0 4px; margin-left: 4px; border-radius: 8px; background: var(--bad); color: #fff; font-size: 11px; line-height: 16px; }
   @media (max-width: 639px) {
     .seg { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; margin: 0; border-radius: 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
@@ -1371,9 +1372,10 @@ function renderSeg() {
   const sg = $("seg"); sg.replaceChildren();
   const hs = DATA.morning?.["보유"] || [];
   const al = hs.filter((h) => ["stop", "near_stop", "target"].includes(h["상태"])).length;
+  const risk = hs.some((h) => ["stop", "near_stop"].includes(h["상태"]));   // 손절 쪽이면 빨강, 익절 대상만 있으면 초록
   for (const [v, label, badge] of [["today", "오늘", al], ["acct", "내 계좌", 0], ["brief", "아침 브리핑", 0], ["screen", "스크리닝", 0], ["paper", "성과", 0]]) {
     const b = el("button", null, label); b.type = "button"; b.setAttribute("role", "tab");
-    if (badge) b.append(el("span", "badge", String(badge)));
+    if (badge) { const bd = el("span", `badge ${risk ? "" : "good"}`, String(badge)); bd.title = risk ? "손절·손절 근접 종목 있음" : "익절 대상 종목"; b.append(bd); }
     b.setAttribute("aria-selected", String(CUR.view === v));
     b.addEventListener("click", () => go(v));
     sg.append(b);
@@ -1443,7 +1445,8 @@ function render() {
     $("desc").textContent = "오늘 확인할 것만 모았습니다. 누르면 해당 화면으로 이동합니다.";
     const st = $("stats"); st.replaceChildren();
     stat(st, "보유 종목", String(PENDING ? PENDING.length : hs.length));
-    stat(st, "확인 필요", String(alertHs.length));
+    { const nT = alertHs.filter((h) => h["상태"] === "target").length, nS = alertHs.length - nT;
+      stat(st, nS ? "확인 필요 (손절 쪽)" : nT ? "익절 대상" : "확인 필요", String(alertHs.length)); }
     stat(st, "진입 검토", String(near.length));
     const l = $("list"); l.replaceChildren();
     if (!acct.isSet() || acct.short()) l.append(acctInput());
