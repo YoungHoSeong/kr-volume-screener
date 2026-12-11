@@ -336,7 +336,7 @@
   .ch .k-buy { stroke: var(--ink); fill: var(--ink); } .ch text.k-buy { stroke: var(--card); stroke-width: 3px; paint-order: stroke; }
   .ch .k-cur { stroke: var(--accent); fill: var(--accent); } .ch text.k-cur { stroke: var(--card); stroke-width: 3px; paint-order: stroke; font-weight: 700; }
   .ch .k-ref { stroke: var(--faint); fill: var(--faint); } .ch text.k-ref { stroke: var(--card); stroke-width: 3px; paint-order: stroke; }
-  .ch.rng text { font-size: 12px; } .ch.cdl text, .ch.ixc text { font-size: 13px; }
+  .ch.rng text { font-size: 12px; } .ch.rng text.mk { font-size: 11px; font-weight: 700; } .ch.cdl text, .ch.ixc text { font-size: 13px; }
   .ch .seg-loss { fill: var(--bad-bg); } .ch .seg-gain { fill: var(--ok-bg); }
   .ch .band-up { fill: var(--up); opacity: .09; } .ch .band-down { fill: var(--down); opacity: .09; } .ch .band-flat { fill: var(--faint); opacity: .08; }
   .regime .chbox { grid-column: 1 / -1; width: 100%; }
@@ -871,7 +871,8 @@ function candleChart(sr, levels = []) {
 function rangeChart(rows, base, refs = []) {
   rows = rows.filter((r) => r.stop && r.tgt);
   if (!rows.length || !base) return null;
-  const W = 520, padL = 84, padR = 56, top = 30, rowH = 26, H = top + rows.length * rowH + 4;
+  const hasMk = rows.some((r) => r.marks?.length);
+  const W = 520, padL = 84, padR = 56, top = hasMk ? 44 : 30, rowH = hasMk ? 36 : 26, H = top + rows.length * rowH + 4;
   const all = rows.flatMap((r) => [r.stop, r.tgt, ...(r.marks || []).map((m) => m.p)]).concat(refs.map((r) => r.p), [base]);
   let mn = Math.min(...all), mx = Math.max(...all); const pad = (mx - mn) * 0.05 || mx * 0.02; mn -= pad; mx += pad;
   const x = (v) => padL + ((v - mn) / (mx - mn)) * (W - padL - padR);
@@ -881,7 +882,7 @@ function rangeChart(rows, base, refs = []) {
   const refList = [...refs].filter((r) => r.p).sort((a, b) => a.p - b.p);
   for (const r of refList) sv("line", { x1: x(r.p), x2: x(r.p), y1: top - 6, y2: yb, class: `lv k-${r.k}` }, svg);
   rows.forEach((r, i) => {
-    const yc = top + i * rowH + 9;
+    const yc = top + i * rowH + (hasMk ? 14 : 9);
     svText(svg, 0, yc + 4, r.label, null);
     sv("rect", { x: x(r.stop), y: yc - 5, width: Math.max(1, x(base) - x(r.stop)), height: 10, rx: 2, class: "seg-loss" }, svg);
     sv("rect", { x: x(base), y: yc - 5, width: Math.max(1, x(r.tgt) - x(base)), height: 10, rx: 2, class: "seg-gain" }, svg);
@@ -893,7 +894,7 @@ function rangeChart(rows, base, refs = []) {
     svText(svg, x(r.tgt) + 6, yc + 4, kfmt(r.tgt), "k-tgt", "start");
     for (const m of r.marks || []) {
       sv("circle", { cx: x(m.p), cy: yc, r: 4, class: `k-${m.k || "tgt"}` }, svg);
-      if (m.t) svText(svg, x(m.p), yc - 8, m.t, `k-${m.k || "tgt"}`, "middle");
+      if (m.t) svText(svg, x(m.p), yc - 9, m.t, `k-${m.k || "tgt"} mk`, "middle");
     }
   });
   let prevX = -1e9, row = 0;
@@ -1001,7 +1002,6 @@ function holdPlan(h) {
     [...tabs.children].forEach((b) => b.classList.toggle("on", b.dataset.n === n));
     const pl = plans[n]; body.replaceChildren();
     if (!pl) { body.append(el("small", "basis", `${n} 목표·손절을 계산할 수 없어 계획이 없습니다 (위 저항·지지 부족)`)); return; }
-    if (pl.rc) { const ch = fold("range", "범위 차트 (손절 · 매도 ①②)", rangeChart([{ label: n, ...pl.rc }], B, [{ p: B, t: "매수", k: "buy" }, { p: C, t: "현재", k: "cur" }])); if (ch) body.append(ch); }
     const tb = el("table", "plan-t");
     for (const [a, b2, d] of pl.lines) {
       const tr = el("tr"); tr.append(el("th", "down", a));
@@ -2238,7 +2238,11 @@ function horizonTable(x, base, opt = {}) {
     const tg = x[`${n}_목표`], q = qty(x[`${n}_손절`]);
     let st = x[`${n}_손절`];
     if (opt.hold && HS?.moved) st = n === "단기" ? HS.v : Math.max(st || 0, HB);   // +1R 도달 후에는 어느 기간이든 본전 아래로 내리지 않음
-    rc.push({ label: n, stop: st, tgt: tg });
+    // 보유 종목: 실행 계획의 매도 지점(①②)을 같은 줄에 점으로 (단기 ① +1R / 중기 ① 1차 저항 ② 중기 목표 / 장기 ① 중기 목표 ② 장기 목표)
+    const mk = !opt.hold ? [] : n === "단기" ? (x["익절1R"] ? [{ p: x["익절1R"], t: "①", k: "tgt" }]
+      : []) : n === "중기" ? [...(x["1차저항"] ? [{ p: x["1차저항"], t: "①", k: "tgt" }] : []), ...(tg ? [{ p: tg, t: "②", k: "tgt" }] : [])]
+      : [...(x["중기_목표"] ? [{ p: x["중기_목표"], t: "①", k: "tgt" }] : []), ...(tg ? [{ p: tg, t: "②", k: "tgt" }] : [])];
+    rc.push({ label: n, stop: st, tgt: tg, marks: mk });
     const tr = el("tr", !opt.hold && fit[n] ? "rec" : null);
     const c0 = el("td"); c0.append(el("b", null, n)); c0.append(el("small", null, per + (q ? `\n${q.toLocaleString()}주` : ""))); tr.append(c0);
     tr.append(el("td", cls(x[`${n}추세`]), x[`${n}추세`] || "-"));
@@ -2249,7 +2253,7 @@ function horizonTable(x, base, opt = {}) {
   }
   { // 같은 가격 축에서 기간별 손절~목표 범위 (보유: 매수가 기준, 후보: 진입가 기준)
     const refs = opt.hold ? [{ p: HB, t: "매수", k: "buy" }, { p: Number(x["종가"]), t: "현재", k: "cur" }] : [{ p: b, t: "진입", k: "buy" }, ...(x["종가"] && Math.abs(x["종가"] / b - 1) > 0.002 ? [{ p: Number(x["종가"]), t: "종가", k: "cur" }] : [])];
-    const ch = fold("range", "범위 차트 (손절 ~ 목표)", rangeChart(rc, opt.hold && HB ? HB : b, refs));
+    const ch = fold("range", opt.hold ? "범위 차트 (손절 ~ 목표 · 매도 ①②)" : "범위 차트 (손절 ~ 목표)", rangeChart(rc, opt.hold && HB ? HB : b, refs));
     if (ch) box.append(ch);
   }
   box.append(tb);
