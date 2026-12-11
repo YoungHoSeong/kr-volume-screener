@@ -136,6 +136,7 @@
   .pp-grid div { background: var(--card); padding: 10px 12px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); } .pp-grid b { display: block; font-size: 16px; } .pp-grid span { font-size: 12px; color: var(--sub); }
   .pp-dl { margin-top: 14px; border: 1px solid var(--line); background: var(--soft); color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; padding: 9px 14px; border-radius: 9px; cursor: pointer; }
   .regime .rg-big, .regime .rg-more { grid-column: 1 / -1; margin-top: 8px; }
+  .regime > details.chfold, .regime > .rg-tf { grid-column: 1 / -1; }
   .regime .rg-tl { margin-top: 8px; }
   .rg-more summary { font-size: 12px; color: var(--sub); cursor: pointer; }
   #regime { margin-top: 12px; }
@@ -351,6 +352,43 @@
   details.chfold[open] > summary::after { content: "접기 ▴"; }
   .ch-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--sub); margin: 0 0 6px; }
   .ch-legend i { display: inline-block; width: 14px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 4px; }
+
+  /* 화면 구조: 휴대폰은 하단 탭 바, PC는 상단 5칸 */
+  .seg { grid-template-columns: repeat(5, 1fr); }
+  .seg button { font-size: 14px; position: relative; }
+  .seg button .badge { display: inline-block; min-width: 16px; padding: 0 4px; margin-left: 4px; border-radius: 8px; background: var(--bad); color: #fff; font-size: 11px; line-height: 16px; }
+  @media (max-width: 639px) {
+    .seg { position: fixed; left: 0; right: 0; bottom: 0; z-index: 30; margin: 0; border-radius: 0; padding: 4px 4px calc(4px + env(safe-area-inset-bottom));
+      border-top: 1px solid var(--line); box-shadow: 0 -2px 8px rgba(0,0,0,.08); }
+    .seg button { font-size: 12px; padding: 8px 2px; min-height: 48px; }
+    body { padding-bottom: calc(72px + env(safe-area-inset-bottom)); }
+  }
+  /* 시장 국면: 한 줄 요약 → 펼치면 상세 */
+  details.rgfold > summary { list-style: none; cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px;
+    padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); font-size: 13px; }
+  details.rgfold > summary::-webkit-details-marker { display: none; }
+  details.rgfold > summary .rgs { display: inline-flex; gap: 6px; align-items: center; color: var(--ink); }
+  details.rgfold > summary .rgs b.up { color: var(--up); } details.rgfold > summary .rgs b.down { color: var(--down); } details.rgfold > summary .rgs b.flat { color: var(--sub); }
+  details.rgfold > summary::after { content: "펼치기 ▾"; margin-left: auto; color: var(--accent); font-weight: 600; font-size: 12px; }
+  details.rgfold[open] > summary::after { content: "접기 ▴"; }
+  details.rgfold[open] > summary { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+  details.rgfold > .regimes { margin-top: 8px; }
+  /* 오늘 탭 */
+  .todo { display: grid; gap: 8px; margin-top: 8px; }
+  .todo button { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; font: inherit; color: var(--ink); cursor: pointer;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; min-height: 52px; }
+  .todo button:hover { border-color: var(--accent); }
+  .todo button .t-main { flex: 1; } .todo button .t-main small { display: block; color: var(--sub); font-size: 12px; margin-top: 2px; }
+  .todo button .t-go { color: var(--accent); font-weight: 600; font-size: 13px; white-space: nowrap; }
+  .todo .t-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--faint); flex: 0 0 auto; }
+  .todo .t-dot.d-bad { background: var(--bad); } .todo .t-dot.d-ok { background: var(--ok); } .todo .t-dot.d-warn { background: var(--warn); }
+  /* 보유 종목: 접힌 카드 */
+  .hpos { position: relative; height: 6px; border-radius: 3px; background: linear-gradient(90deg, var(--bad-bg), var(--soft) 50%, var(--ok-bg)); margin: 12px 0 4px; }
+  .hpos i { position: absolute; top: -4px; width: 4px; height: 14px; border-radius: 2px; background: var(--accent); transform: translateX(-2px); }
+  .hpos-l { display: flex; justify-content: space-between; font-size: 11px; color: var(--sub); }
+  .hpos-l .s { color: var(--bad); } .hpos-l .t { color: var(--ok); }
+  .hmore { margin-top: 10px; font: inherit; font-size: 13px; font-weight: 600; color: var(--accent); background: var(--soft); border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; cursor: pointer; }
+  .hbody.hidden { display: none; }
 </style>
 </head>
 <body>
@@ -1088,6 +1126,26 @@ function openSettings() {
 
 function regimeOf(day, mkt) { return day?.meta?.["국면"]?.[mkt] || null; }
 
+function regimeFold(rg) {
+  // 맨 위 시장 국면: 한 줄 요약(코스피·코스닥)만 보이고, 누르면 지수 차트까지 펼침. 펼침 상태는 기억
+  const d = el("details", "rgfold");
+  try { d.open = localStorage.getItem("krvs_rg_open") === "1"; } catch (e) { /* 저장 불가 */ }
+  const sm = el("summary");
+  const c = (x) => /상승/.test(x || "") ? "up" : /하락/.test(x || "") ? "down" : "flat";
+  for (const [mkt, r] of Object.entries(rg || {})) {
+    const g = el("span", "rgs");
+    g.append(el("span", null, mkt === "KOSPI" ? "코스피" : mkt === "KOSDAQ" ? "코스닥" : mkt));
+    g.append(el("b", c(r["국면"]), r["국면"]));
+    if (r["단기"]) g.append(el("span", null, "· 단기"), el("b", c(r["단기"]), r["단기"]));
+    if (r["지속일"]) g.append(el("small", null, `(${r["지속일"]}일째)`));
+    sm.append(g);
+  }
+  if (!sm.childElementCount) sm.append(el("span", null, "시장 국면 정보 없음"));
+  d.append(sm, regimeBanner({ meta: { "국면": rg } }));
+  d.addEventListener("toggle", () => { try { localStorage.setItem("krvs_rg_open", d.open ? "1" : "0"); } catch (e) { /* 저장 불가 */ } });
+  return d;
+}
+
 function regimeBanner(day) {
   const rg = day?.meta?.["국면"];
   const box = el("div", "regimes");
@@ -1313,13 +1371,16 @@ function renderSeg() {
   const sg = $("seg"); sg.replaceChildren();
   const hs = DATA.morning?.["보유"] || [];
   const al = hs.filter((h) => ["stop", "near_stop", "target"].includes(h["상태"])).length;
-  for (const [v, label] of [["today", `내 계좌·아침${al ? ` ⚠${al}` : ""}`], ["screen", "스크리닝 결과"], ["paper", "가상 매매"]]) {
+  for (const [v, label, badge] of [["today", "오늘", al], ["acct", "내 계좌", 0], ["brief", "아침 브리핑", 0], ["screen", "스크리닝", 0], ["paper", "성과", 0]]) {
     const b = el("button", null, label); b.type = "button"; b.setAttribute("role", "tab");
+    if (badge) b.append(el("span", "badge", String(badge)));
     b.setAttribute("aria-selected", String(CUR.view === v));
-    b.addEventListener("click", () => { CUR.view = v; sync(); render(); window.scrollTo(0, 0); });
+    b.addEventListener("click", () => go(v));
     sg.append(b);
   }
 }
+function go(v, after) { CUR.view = v; sync(); render(); window.scrollTo(0, 0); if (after) setTimeout(after, 0); }
+const OPEN_HOLD = new Set();   // 펼친 보유 종목 (종목코드)
 
 function latestRegime() {
   // 국면은 아침 브리핑(results/morning)과 스크리너(results/날짜)에 따로 저장된다.
@@ -1341,49 +1402,75 @@ function render() {
   { // 시장 국면은 화면 전환과 상관없이 탭 위 같은 자리에 둔다 (스크리닝 결과는 선택한 날짜 기준)
     const dr = CUR.view === "screen" ? day?.meta?.["국면"] : null;
     const use = dr && Object.keys(dr).length ? dr : latestRegime();
-    $("regime").replaceChildren(regimeBanner({ meta: { "국면": use } }));
+    $("regime").replaceChildren(regimeFold(use));
   }
-  const today = CUR.view !== "screen";
+  const today = CUR.view !== "screen";   // 스크리닝 외 화면은 날짜 선택을 숨김
   for (const id of ["date", "nexthint", "tabs", "exclh", "excl"]) $(id)?.classList.toggle("hidden", today);
+  const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
+  const foot = (t) => $("foot").replaceChildren(el("div", null, t || "규칙 기반 참고치이며 투자 권유가 아닙니다."));
+  const hs = DATA.morning?.["보유"] || [], near = DATA.morning?.["진입참고_근처"] || [];
+  const alertHs = hs.filter((h) => ["stop", "near_stop", "target"].includes(h["상태"]));
   if (CUR.view === "paper") {
     $("warn").replaceChildren();
-    $("desc").textContent = "매일 나오는 매수 후보를 다음 날부터 규칙대로 사고팔아 쌓은 기록입니다. 후보가 바뀌어도 산 종목은 팔 때까지 여기 남습니다.";
+    $("desc").textContent = "매일 나오는 매수 후보를 다음 날부터 규칙대로 사고팔아 쌓은 기록(가상 매매)과, 실제로 추적한 후보의 성과입니다.";
     $("stats").replaceChildren(); $("list").replaceChildren();
     renderPaper(true);
-    $("foot").replaceChildren(el("div", null, "규칙 기반 모의 매매이며 실제 체결과 다를 수 있습니다. 투자 권유가 아닙니다."));
-    return;
-  }
-  if (today) {
-    $("warn").replaceChildren();
-    $("desc").textContent = "날짜 선택과 상관없이 최신 기준입니다. 규칙 기반 참고치이며 투자 권유가 아닙니다.";
-    const s = $("stats"); s.replaceChildren();
-    const hs = DATA.morning?.["보유"] || [], near = DATA.morning?.["진입참고_근처"] || [];
-    stat(s, "보유 종목", String(PENDING ? PENDING.length : hs.length));
-    stat(s, "확인 필요", String(hs.filter((h) => ["stop", "near_stop", "target"].includes(h["상태"])).length));
-    stat(s, "진입 참고 근처", String(near.length));
-    $("list").replaceChildren();
-    $("list").append(acctInput());
-    renderUS();
-    $("list").append(el("h2", "sect", "보유 종목"));
-    renderHoldings(null, true);
-    $("list").append(el("h2", "sect", "아침 브리핑"));
-    renderMorning(null, true);
     $("list").append(el("h2", "sect", "실전 추적 성과"));
     renderTracking();
-    { // 가상 매매 요약 (자세한 목록은 '가상 매매' 화면)
-      const a = DATA.paper?.["계좌"]?.["규칙대로"];
-      $("list").append(el("h2", "sect", "가상 매매"));
-      const k = el("div", "card");
-      if (!a) k.append(el("div", "rr", "평일 18:30 스크리닝부터 매수 후보를 모의 계좌로 매매해 기록합니다."));
-      else {
-        const P = (x) => x == null ? "-" : `${x >= 0 ? "+" : ""}${(x * 100).toFixed(1)}%`;
-        const hold = (a["보유"] || []).filter((r) => r["상태"] === "보유").length, wait = (a["보유"] || []).filter((r) => r["상태"] === "주문 대기").length;
-        k.append(el("div", "rr", `규칙대로 계좌 ${num(a["총자산"])}원 (${P(a["누적수익률"])}) · 보유 ${hold} · 주문 대기 ${wait} · 청산 ${a["청산"]?.["매매"] ?? 0}건`));
-      }
-      const b = el("button", "pp-dl", "가상 매매 목록 보기"); b.onclick = () => { CUR.view = "paper"; sync(); render(); window.scrollTo(0, 0); };
-      k.append(b); $("list").append(k);
+    foot("규칙 기반 모의 매매이며 실제 체결과 다를 수 있습니다. 투자 권유가 아닙니다.");
+    return;
+  }
+  if (CUR.view === "acct") {
+    $("warn").replaceChildren();
+    $("desc").textContent = "보유 종목을 누르면 차트·기간별 대응·실행 계획이 펼쳐집니다.";
+    $("stats").replaceChildren(); $("list").replaceChildren();
+    if (!acct.isSet() || acct.short()) $("list").append(acctInput());
+    renderHoldings($("stats"), true);
+    foot();
+    return;
+  }
+  if (CUR.view === "brief") {
+    $("warn").replaceChildren();
+    $("desc").textContent = "어젯밤 미국장과 오늘 진입 검토 종목, AI 체크포인트입니다.";
+    $("stats").replaceChildren(); $("list").replaceChildren();
+    renderUS();
+    renderMorning($("stats"), true);
+    foot();
+    return;
+  }
+  if (today) {   // 오늘: 할 일만 모아서
+    $("warn").replaceChildren();
+    $("desc").textContent = "오늘 확인할 것만 모았습니다. 누르면 해당 화면으로 이동합니다.";
+    const st = $("stats"); st.replaceChildren();
+    stat(st, "보유 종목", String(PENDING ? PENDING.length : hs.length));
+    stat(st, "확인 필요", String(alertHs.length));
+    stat(st, "진입 검토", String(near.length));
+    const l = $("list"); l.replaceChildren();
+    if (!acct.isSet() || acct.short()) l.append(acctInput());
+    const todo = el("div", "todo");
+    const item = (dot, main, sub, goLabel, fn) => {
+      const b = el("button"); b.type = "button";
+      const m = el("span", "t-main"); m.append(el("b", null, main)); if (sub) m.append(el("small", null, sub));
+      b.append(el("span", `t-dot ${dot ? "d-" + dot : ""}`), m, el("span", "t-go", goLabel)); b.onclick = fn; todo.append(b);
+    };
+    for (const h of alertHs) {
+      const dot = h["상태"] === "target" ? "ok" : "bad";
+      item(dot, `${h["종목명"]} · ${h["상태설명"] || ""}`, `현재 ${num(h["종가"])}원 · 수익률 ${pct(h["수익률"])}`, "내 계좌 →",
+        () => { OPEN_HOLD.add(h["종목코드"]); go("acct", () => document.getElementById(`hold-${h["종목코드"]}`)?.scrollIntoView({ block: "start" })); });
     }
-    $("foot").replaceChildren(el("div", null, "규칙 기반 참고치이며 투자 권유가 아닙니다."));
+    if (!alertHs.length && hs.length) item("", `보유 ${hs.length}종목 모두 계획대로 유지`, "손절 근접·익절 대상 없음", "내 계좌 →", () => go("acct"));
+    if (near.length) item("warn", `오늘 진입 검토 ${near.length}종목`, near.slice(0, 3).map((n) => n["종목명"]).join(" · ") + (near.length > 3 ? " 외" : ""), "아침 브리핑 →", () => go("brief"));
+    else item("", "오늘 진입 검토 종목 없음", "전날 매수 후보 중 진입 참고가 근처 종목이 없습니다", "아침 브리핑 →", () => go("brief"));
+    { const us = DATA.morning?.["미장"]; const ix = us?.["지수"];
+      const line = Array.isArray(ix) ? ix.slice(0, 3).map((x) => `${x["이름"]} ${x["단위"] === "%p" ? `${x["등락"] >= 0 ? "+" : ""}${Number(x["등락"]).toFixed(2)}%p` : pct(x["등락"])}`).join(" · ") : "";
+      if (us) item("", "어젯밤 미국장", line || "미국 지수·섹터 등락", "아침 브리핑 →", () => go("brief")); }
+    { const day0 = [...DATA.days].sort((a2, b2) => b2.date.localeCompare(a2.date))[0];
+      const nb = day0 ? (day0.strategies ? Object.entries(day0.strategies).filter(([k]) => BUY().includes(k)).reduce((t, [, v]) => t + (v.candidates || []).filter(rrOk).length, 0) : 0) : 0;
+      if (day0) item("", `매수 후보 ${nb}종목 (${fmtD(day0.date)} 스크리닝)`, "패턴·진입 자리·기간별 손절·목표", "스크리닝 →", () => { CUR.date = day0.date; go("screen"); }); }
+    { const a2 = DATA.paper?.["계좌"]?.["규칙대로"];
+      if (a2) item("", `가상 매매 ${num(a2["총자산"])}원 (${P(a2["누적수익률"])})`, `청산 ${a2["청산"]?.["매매"] ?? 0}건`, "성과 →", () => go("paper")); }
+    l.append(todo);
+    foot();
     return;
   }
   if (!TABS.some((x) => x.key === CUR.strat)) CUR.strat = BUY().includes(CUR.strat) ? "buy" : (STRATS.find((x) => x.key === CUR.strat && (isStrat(x) || x.watch)) ? "watch" : "buy");
@@ -1638,6 +1725,28 @@ function renderHoldings(statsBox, append = false) {
         d.append(el("small", "basis", `손절 참고 = ${ex["합의_손절_근거"]} · 익절 참고 = 현재가 +3% 넘는 첫 목표선`));
         k.append(d);
       }
+    }
+    { // 접힌 카드: 머리줄 + 손절~목표 위치 막대만 보이고, '자세히'로 펼침
+      k.id = `hold-${h["종목코드"]}`;
+      const body = el("div", "hbody");
+      while (top.nextSibling) body.append(top.nextSibling);
+      const st = holdStop(h), tg = h["1차저항"] || h["중기_목표"], C = h["종가"];
+      if (st.v && tg && C && tg > st.v) {
+        const r = Math.max(0, Math.min(1, (C - st.v) / (tg - st.v)));
+        const bar = el("div", "hpos"); const mk = el("i"); mk.style.left = `${(r * 100).toFixed(1)}%`; bar.append(mk);
+        const lab = el("div", "hpos-l");
+        lab.append(el("span", "s", `손절 ${num(st.v)}${st.moved ? " (올림)" : ""}`), el("span", null, `현재 ${num(C)}`), el("span", "t", `${h["1차저항"] ? "1차 저항" : "목표"} ${num(tg)}`));
+        k.append(bar, lab);
+      }
+      const open = OPEN_HOLD.has(h["종목코드"]);
+      if (!open) body.classList.add("hidden");
+      const mb = el("button", "hmore", open ? "접기 ▴" : "자세히 (차트·기간별 대응·실행 계획) ▾"); mb.type = "button";
+      mb.onclick = () => {
+        const nowOpen = body.classList.toggle("hidden") === false;
+        if (nowOpen) OPEN_HOLD.add(h["종목코드"]); else OPEN_HOLD.delete(h["종목코드"]);
+        mb.textContent = nowOpen ? "접기 ▴" : "자세히 (차트·기간별 대응·실행 계획) ▾";
+      };
+      k.append(mb, body);
     }
     l.append(k);
   }
@@ -2554,7 +2663,7 @@ function start(d) {
   const want = q.get("d");
   CUR.date = d.days.some((x) => x.date === want) ? want : d.days[0]?.date;
   CUR.strat = TABS.some((x) => x.key === q.get("s")) ? q.get("s") : "buy";
-  CUR.view = q.get("v") === "paper" ? "paper" : q.get("v") === "screen" || (q.get("s") && !q.get("v")) ? "screen" : (d.morning ? "today" : "screen");
+  { const v = q.get("v"); CUR.view = ["paper", "acct", "brief", "screen", "today"].includes(v) ? v : (q.get("s") ? "screen" : (d.morning ? "today" : "screen")); }
   if (!CUR.date) { $("list").append(el("div", "card empty", "아직 결과가 없습니다.")); return; }
   sel.value = CUR.date;
   const today = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10).replace(/-/g, "");
