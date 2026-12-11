@@ -166,6 +166,10 @@ def levels(p: dict, close: float, mode: str = "breakout") -> dict:
     """패턴 레벨 → 진입·손절·목표·손익비
     mode='breakout': 돌파 종가 진입 / mode='throwback': 넥라인 +2%까지 되돌림(눌림) 대기 진입"""
     entry = float(p["되돌림진입"]) if mode == "throwback" and p.get("되돌림진입") else close
+    neck = float(p.get("넥라인") or 0)
+    broke = bool(mode == "throwback" and neck and close < neck * 0.97)   # 넥라인 아래로 3% 넘게 내려옴 = 돌파 실패 가능성
+    if mode == "throwback" and close < entry:
+        entry = close            # 이미 되돌림 구간(넥라인 +2% 아래)에 들어옴 → 진입가는 현재가 (현재가보다 높은 진입가를 내지 않음)
     stop = max(float(p["손절"]), entry * 0.92)                 # 오닐 -8% 한도
     tgt = float(p["목표"])
     rr = round((tgt - entry) / (entry - stop), 2) if entry > stop and tgt > entry else None
@@ -178,4 +182,6 @@ def levels(p: dict, close: float, mode: str = "breakout") -> dict:
             "진입방식": "넥라인 되돌림(눌림) 대기" if mode == "throwback" and p.get("되돌림진입") else "돌파 확인 후",
             "진입근거": (f"넥라인({p['넥라인']:,}원) +2%까지 되돌림 대기" if mode == "throwback" and p.get("되돌림진입")
                      else f"박스 상단({p.get('박스상단') or p.get('넥라인'):,}원) 돌파 확인 자리"),
-            "진입상태": "대기" if entry < close * 0.99 else "지금 구간"}
+            "진입상태": "넥라인 이탈" if broke else "대기" if entry < close * 0.99 else "지금 구간",
+            **({"진입근거": f"넥라인({neck:,.0f}원) 아래로 3% 넘게 내려옴 — 돌파 실패 가능성, 넥라인 회복 확인 전 진입 보류"} if broke else
+               {"진입근거": f"넥라인({neck:,.0f}원) +2% 되돌림 구간 안 — 지금 구간(현재가 기준)"} if mode == "throwback" and neck and close <= float(p.get("되돌림진입") or 0) else {})}
