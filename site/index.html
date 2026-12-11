@@ -1973,6 +1973,8 @@ function horizonTable(x, base, opt = {}) {
     return Math.max(0, Math.min(Math.floor(A * 0.02 / (b - st)), Math.floor(A * slot / b)));
   };
   const W = (v) => `${v >= 0 ? "+" : "−"}${Math.abs(Math.round(v)).toLocaleString("ko-KR")}원`;
+  // 보유 종목: 금액은 매수가 기준 실제 손익(그 가격에 팔면 얼마 남거나 잃는지), +1R 도달 후 손절은 올린 값
+  const HB = Number(x["매수가"]) || 0, HS = opt.hold ? holdStop(x) : null, PB = opt.hold && HB ? HB : b;
   // 추천 기간: 백테스트로 검증된 건 단기 스윙. 중기·장기 추세가 모두 상승이면 중기 보유를 '고려'로 표시
   // 기간별 적합 여부: 단기 = 매수 후보(검증된 규칙) 또는 손익비 1.5↑ / 중기 = 중기 추세 상승 + 손익비 1.5↑ / 장기 = 중기·장기 추세 상승 + 손익비 2↑
   const up = (v) => /상승/.test(v || "");
@@ -1990,18 +1992,20 @@ function horizonTable(x, base, opt = {}) {
   const tb = el("table", "hz-t"); const hr = el("tr");
   [["기간", ""], ["추세", ""], ["목표", "n"], ["손절", "n"], ["손익비", "n"]].forEach(([h, c]) => hr.append(el("th", c || null, h))); tb.append(hr);
   for (const [n, per] of [["단기", "3~20일"], ["중기", "1~3개월"], ["장기", "6개월~1년"]]) {
-    const tg = x[`${n}_목표`], st = x[`${n}_손절`], q = qty(st);
+    const tg = x[`${n}_목표`], q = qty(x[`${n}_손절`]);
+    let st = x[`${n}_손절`];
+    if (opt.hold && HS?.moved) st = n === "단기" ? HS.v : Math.max(st || 0, HB);   // +1R 도달 후에는 어느 기간이든 본전 아래로 내리지 않음
     const tr = el("tr", !opt.hold && fit[n] ? "rec" : null);
     const c0 = el("td"); c0.append(el("b", null, n)); c0.append(el("small", null, per + (q ? `\n${q.toLocaleString()}주` : ""))); tr.append(c0);
     tr.append(el("td", cls(x[`${n}추세`]), x[`${n}추세`] || "-"));
-    tr.append(el("td", "n up", tg ? `${num(tg)}\n${pc(tg)}${q ? "\n" + W(q * (tg - b)) : ""}` : "-"));
-    tr.append(el("td", "n down", st ? `${num(st)}\n${pc(st)}${q ? "\n" + W(-q * (b - st)) : ""}` : "-"));
-    tr.append(el("td", "n", x[`${n}_손익비`] != null ? `${x[`${n}_손익비`]}:1` : "-"));
+    tr.append(el("td", "n up", tg ? `${num(tg)}\n${pc(tg)}${q ? "\n" + W(q * (tg - PB)) : ""}` : "-"));
+    tr.append(el("td", `n ${opt.hold && st >= HB ? "up" : "down"}`, st ? `${num(st)}\n${pc(st)}${q ? "\n" + W(q * (st - PB)) : ""}` : "-"));
+    tr.append(el("td", "n", opt.hold && HB && st >= HB ? "손실 없음" : x[`${n}_손익비`] != null ? `${x[`${n}_손익비`]}:1` : "-"));
     tb.append(tr);
   }
   box.append(tb);
   const why = ["단기", "중기", "장기"].filter((n) => x[`${n}_근거`]).map((n) => `${n}: ${x[`${n}_근거`]}`).join(" / ");
-  const qnote = opt.hold ? `보유 ${Number(x["수량"] || 0).toLocaleString()}주 기준 금액` : A ? `수량은 내 시드 ${man(A)} 기준(손실 2%·비중 상한 ${Math.round(slot * 100)}%), 기간마다 손절폭이 달라 수량도 다름` : "내 시드를 입력하면 기간별 수량과 손익 금액이 나옵니다";
+  const qnote = opt.hold ? `보유 ${Number(x["수량"] || 0).toLocaleString()}주, 금액은 매수가 ${num(HB)}원 기준 실제 손익${HS?.moved ? " · +1R 도달로 손절을 본전 이상으로 올림" : ""}` : A ? `수량은 내 시드 ${man(A)} 기준(손실 2%·비중 상한 ${Math.round(slot * 100)}%), 기간마다 손절폭이 달라 수량도 다름` : "내 시드를 입력하면 기간별 수량과 손익 금액이 나옵니다";
   box.append(el("div", "hz-f", `기준가 ${num(b)}원 · ${qnote}${why ? " · " + why : ""}`));
   return box;
 }
