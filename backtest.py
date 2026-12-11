@@ -194,6 +194,15 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
             "shot": (lambda r: S.shot_reject(r, cfg), S.score_shot),
         }
         lv_cache = None
+        try:                                                     # 과대낙폭: 20일 −25%↓ 또는 20일선 이격 85%↓ 또는 RSI(14) 25↓
+            cc = hh["종가"].astype(float); dlt = cc.diff()
+            up_, dn_ = dlt.clip(lower=0).rolling(14).mean(), (-dlt.clip(upper=0)).rolling(14).mean()
+            rsi = float(100 - 100 / (1 + up_.iloc[-1] / dn_.iloc[-1])) if dn_.iloc[-1] > 0 else 100.0
+            r20 = float(cc.iloc[-1] / cc.iloc[-21] - 1); gap20 = float(cc.iloc[-1] / cc.tail(20).mean())
+            od = {"RSI14": round(rsi, 1), "이격20": round(gap20, 3),
+                  "과대낙폭": bool(r20 <= -0.25 or gap20 <= 0.85 or rsi <= 25)}
+        except Exception:  # noqa: BLE001
+            od = {}
         if t in pre["bottom"]:                                   # 바닥 패턴: 돌파 당일 신호만 (within=1)
             try:
                 import patterns as PT
@@ -246,7 +255,7 @@ def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: l
             except Exception:  # noqa: BLE001
                 plan = {"계획_통과": False}
             out.append({"날짜": d, "전략": key, "종목코드": t, "종목명": row["종목명"], "시장": row["시장"],
-                        "총점": total, "신호종가": row["종가"],
+                        "총점": total, "신호종가": row["종가"], **od,
                         "손절가": float(row["슈팅중간값"] if key == "shot" else row["최근20일저점"]),
                         **({"대기진입가": lv["진입참고"], "대기손절가": lv["무효화"], "목표가": lv["1차저항"],
                             "중간값": row["슈팅중간값"], "MA20": row["MA20"]}
@@ -454,7 +463,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                   split: bool = False, slots: dict | None = None, risk: float | None = None,
                   short: str | None = None, limit_all: bool = False, group_gate: str | None = None,
                   us_prio: bool = False, entry_close: bool = False, candle: str | None = None,
-                  turn_try: bool = False, us_crash: bool = False,
+                  turn_try: bool = False, us_crash: bool = False, no_oversold: bool = False,
                   capital: float = 10_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -477,6 +486,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
     - us_prio=True: 같은 날 후보 중 전날 밤 미국 연결 섹터가 +1.5% 이상인 종목을 먼저 (그 다음 총점)
     - entry_close=True: 신호일 종가에 매수(종가베팅, 넥스트레이드 종가매매시장 가정). 다음날 시가부터 손절 판정
     - candle='음봉'/'양봉': 신호일 캔들이 음봉(종가<시가)·양봉인 후보만
+    - no_oversold=True: 과대낙폭(20일 −25%↓, 20일선 이격 85%↓, RSI14 25↓ 중 하나) 후보 제외
     - short='C': 단기 스윙 손절·시간 손절은 A와 같고, 익절은 장대양봉(시가 대비 종가 +5%↑, 수익 중)인 날 종가에 전량
     - turn_try=True: 지수 하락장이어도 '전환 시도'(지수 > 20일선, 20일선이 5일 전보다 높음, 지수 < 60일선)면 눌림목만 비중 10%로 매수
     - us_crash=True: 전날 밤 미국(S&P500·나스닥 중 약한 쪽) −2%↓ 다음날, 업종·테마 상승 종목이 신호 종가보다 낮게(갭하락) 시작하면 시초가 매수"""
@@ -496,6 +506,8 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
             c = ib["종가"].astype(float)
             ok = c > c.rolling(mkt_ma).mean()
             mkt_ok[mkt] = {d.strftime("%Y%m%d"): bool(v) for d, v in ok.items()}
+    if no_oversold and "과대낙폭" in cand:
+        cand = cand[~cand["과대낙폭"].fillna(False).astype(bool)]
     if candle and "신호캔들" in cand:
         cand = cand[cand["신호캔들"] == candle]
     if us_crash:
@@ -1028,6 +1040,9 @@ def group_study(res: pd.DataFrame) -> dict:
         out["업종추세"] = {k: cell(sub["업종추세"] == k) for k in ("상승", "횡보", "하락")}
         out["업종또는테마_상승"] = {"예": cell((sub["업종추세"] == "상승") | (sub["상승테마수"] > 0)),
                                 "아니오": cell(~((sub["업종추세"] == "상승") | (sub["상승테마수"] > 0)))}
+    if "과대낙폭" in sub:
+        ov = sub["과대낙폭"].fillna(False).astype(bool)
+        out["과대낙폭"] = {"예": cell(ov), "아니오": cell(~ov)}
     if "신호캔들" in sub:
         out["신호일_캔들"] = {"음봉": cell(sub["신호캔들"] == "음봉"), "양봉": cell(sub["신호캔들"] == "양봉")}
     if "미장지수" in sub:
@@ -1174,6 +1189,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
                 ("25 단기 스윙 C (장대양봉 종가 전량 익절)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "C"}),
                 ("26 16번 + 하락장 속 '전환 시도'면 눌림목 매수", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "turn_try": True}),
                 ("27 미장 급락 다음날 갭하락 시초가 매수(업종·테마 상승)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "us_crash": True, "rr_gate": False}),
+                ("32 16번 + 과대낙폭 후보 제외", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "no_oversold": True}),
                 ("28 VCP(변동성 수축) 단기 스윙", {"only": ("vcp",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("29 볼린저 스퀴즈 단기 스윙", {"only": ("squeeze",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("30 OBV 매집 다이버전스 단기 스윙", {"only": ("obv",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),

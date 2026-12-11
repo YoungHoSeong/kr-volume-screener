@@ -127,7 +127,27 @@ def regime_now(ib: pd.DataFrame) -> dict | None:
     bt = big_trend(seg)
     if bt:
         out.update(bt)
+    out.update(short_trend(seg))
     return out
+
+
+def short_trend(c: pd.Series) -> dict:
+    """단기 흐름(20일선 기준, 약 1개월): 상승 = 지수 > 20일선·20일선이 5일 전보다 높음 / 하락 = 반대 / 그 밖 혼조.
+    중기 = 국면(20·60일선), 장기 = 큰 흐름(200일선)과 함께 단기·중기·장기로 본다."""
+    c = c.astype(float)
+    if len(c) < 30:
+        return {}
+    m20 = c.rolling(20).mean()
+    now, a, b = c.iloc[-1], m20.iloc[-1], m20.iloc[-6]
+    if now > a and a > b:
+        lab, why = "상승", "지수가 20일선 위, 20일선 오르는 중"
+    elif now < a and a < b:
+        lab, why = "하락", "지수가 20일선 아래, 20일선 내리는 중"
+    elif now > a:
+        lab, why = "반등 시도", "지수는 20일선 위로 올라섰지만 20일선은 아직 내리는 중"
+    else:
+        lab, why = "조정", "20일선은 오르지만 지수가 그 아래로 내려옴"
+    return {"단기": lab, "단기근거": why, "MA20_기울기": "상승" if a > b else "하락"}
 
 
 def _adx(ib: pd.DataFrame) -> float | None:

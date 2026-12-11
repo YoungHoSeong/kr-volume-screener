@@ -76,6 +76,11 @@
   .regimes { display: grid; grid-template-columns: 1fr; gap: 0; }
   .pp-intro { margin-top: 0; }
   .regline.good { color: var(--ok); }
+  .rg-tf { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
+  .rg-tf .tf { padding: 8px 10px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line); }
+  .rg-tf .tf span { display: block; font-size: 11px; color: var(--sub); } .rg-tf .tf b { display: block; font-size: 15px; margin-top: 2px; }
+  .rg-tf .tf small { font-size: 11px; color: var(--faint); }
+  .rg-tf .tf.up b { color: var(--up); } .rg-tf .tf.down b { color: var(--down); }
   .seedban { margin: 16px 0 4px; padding: 16px; border-radius: 14px; background: var(--warn-bg); border: 1px solid var(--warn); }
   .seedban > b { display: block; font-size: 17px; color: var(--warn); }
   .seedban > span { display: block; margin-top: 4px; font-size: 13px; color: var(--ink); line-height: 1.55; }
@@ -839,9 +844,15 @@ function regimeBanner(day) {
     d.append(el("div", "rg-name", r["국면"]));
     d.append(el("div", "rg-mkt", (mkt === "KOSPI" ? "코스피" : mkt === "KOSDAQ" ? "코스닥" : mkt) + (r["지속일"] ? ` · ${r["지속일"]}거래일째 (${fmtD(r["시작일"])}부터)` : "")));
     d.append(el("div", "rg-num", `지수 ${Number(r["종가"]).toLocaleString()} · 20일선 ${Math.round(r["MA20"]).toLocaleString()} · 60일선 ${Math.round(r["MA60"]).toLocaleString()} · ADX ${r["ADX"] ?? "-"}`));
-    if (r["큰흐름"]) {
-      const bc = r["큰흐름"] === "장기 상승" ? "up" : r["큰흐름"] === "장기 하락" ? "down" : "flat";
-      d.append(el("div", `rg-chip rg-big ${bc}`, `큰 흐름: ${r["큰흐름"]}${r["52주고점대비"] != null ? ` · 52주 고점 대비 ${r["52주고점대비"]}%` : ""}`));
+    { // 단기(20일선) · 중기(국면: 20·60일선) · 장기(200일선)
+      const cls = (x) => /상승/.test(x || "") ? "up" : /하락/.test(x || "") ? "down" : "flat";
+      const tf = el("div", "rg-tf");
+      [["단기", r["단기"], "20일선"], ["중기", r["국면"], "20·60일선"], ["장기", (r["큰흐름"] || "").replace("장기 ", ""), "200일선"]].forEach(([n, v, base]) => {
+        if (!v) return;
+        const c = el("div", `tf ${cls(v)}`); c.append(el("span", null, n)); c.append(el("b", null, v)); c.append(el("small", null, base)); tf.append(c);
+      });
+      d.append(tf);
+      if (r["52주고점대비"] != null) d.append(el("div", "rg-big rr", `52주 고점 대비 ${r["52주고점대비"]}%`));
     }
     d.append(el("div", "rg-do", r["대응"]));
     const more = el("details", "rg-more"); more.append(el("summary", null, "흐름 자세히"));
@@ -864,7 +875,8 @@ function regimeBanner(day) {
       if (ds) w.append(el("div", "rg-cap", `상승장 ${ds["상승장"]}일 · 횡보장 ${ds["횡보장"]}일 · 하락장 ${ds["하락장"]}일`));
       more.append(w);
     }
-    if (r["큰흐름"]) more.append(el("div", "rr", `${r["근거"]} · 200일선 ${Math.round(r["MA200"]).toLocaleString()} · 52주 고점 ${Math.round(r["52주고점"]).toLocaleString()}`));
+    if (r["단기근거"]) more.append(el("div", "rr", `단기: ${r["단기근거"]}`));
+    if (r["큰흐름"]) more.append(el("div", "rr", `장기: ${r["근거"]} · 200일선 ${Math.round(r["MA200"]).toLocaleString()} · 52주 고점 ${Math.round(r["52주고점"]).toLocaleString()}`));
     if (more.childElementCount > 1) d.append(more);
     box.append(d);
   }
