@@ -246,19 +246,40 @@ def horizon_levels(h: pd.DataFrame, r: dict) -> dict:
         out[f"{tag}_손익비"] = round((tgt - e) / (e - stop), 2)
         out[f"{tag}_근거"] = f"{why_t} · 손절 {why_s} · {period}"
 
+    atr = r.get("ATR")
+    if not atr:
+        try:
+            seg = h.tail(23); pc = seg["종가"].shift(1)
+            atr = float(pd.concat([seg["고가"] - seg["저가"], (seg["고가"] - pc).abs(), (seg["저가"] - pc).abs()], axis=1).max(axis=1).tail(22).mean())
+        except Exception:  # noqa: BLE001
+            atr = None
     sw = r.get("스윙손절") or r.get("무효화")
+    sw_why = r.get("스윙손절근거") or "진입가−ATR"
+    s0, n0 = support_stop(h, e, atr, 0) if atr else (None, "")
+    if n0:
+        sw_why += f" (가까운 지지: {n0})"
     t1 = r.get("1차저항") or (e + (e - float(sw)) if sw else None)
-    put("단기", t1, sw, "1차 저항" if r.get("1차저항") else "+1R", "진입가−ATR", "3~20거래일")
+    put("단기", t1, sw, "1차 저항" if r.get("1차저항") else "+1R", sw_why, "3~20거래일")
     # 중기: 2차 저항·60일 고가·120일 고가 중 단기 목표 +3% 위 가장 가까운 것, 최대 +40%
     hh_ = h["고가"].astype(float)
     cands = [(r.get("2차저항"), r.get("2차근거") or "2차 저항"), (float(hh_.tail(60).max()), "60일 고가"),
              (float(hh_.tail(120).max()), "120일 고가")]
     floor_ = float(t1) * 1.03 if t1 else e * 1.03
     cands = sorted((float(v), n) for v, n in cands if v and float(v) >= floor_)
-    t2, why2 = (cands[0] if cands else (None, ""))
+    t2, why2 = (cands[0] if cands else (max(floor_ * 1.05, e * 1.20), "위 저항 없음(신고가 구간) +20% 참고"))
     if t2 and t2 > e * 1.40:
         t2, why2 = e * 1.40, f"{why2}까지 멀어 +40% 상한"
-    put("중기", t2, r.get("무효화"), why2, "구조 손절", "1~3개월")
+    # 중기 손절: 돌파한 옛 고점·매물대 같은 가격 구조 지지 아래 (단기 손절보다 깊은 첫 지지), 없으면 구조 손절
+    s2, n2 = None, ""
+    if atr:
+        for dpt in range(0, 4):
+            cand, nm = support_stop(h, e, atr, dpt)
+            if cand is None and dpt == 0:
+                continue
+            if cand and (not sw or cand < float(sw) - 0.2 * atr):
+                s2, n2 = cand, nm
+                break
+    put("중기", t2, s2 or r.get("무효화"), why2, n2 or "구조 손절", "1~3개월")
     hi52 = float(h["고가"].astype(float).tail(250).max())
     t3, why3 = (hi52, "52주 고가(전고점)") if hi52 >= e * 1.10 else (e * 1.30, "신고가 구간 +30% 참고")
     if t3 > e * 2.0:
@@ -267,9 +288,75 @@ def horizon_levels(h: pd.DataFrame, r: dict) -> dict:
     if t3 < base * 1.03:
         t3, why3 = max(base * 1.15, e * 1.30), "신고가 구간 참고(+30% 또는 중기 목표 +15%)"
     ma200 = float(c.rolling(200).mean().iloc[-1]) if len(c) >= 200 else None
-    if ma200 and ma200 < e:
+    big = [(p, n) for p, n in support_levels(h, e, look=250) if "매물대" in n or "옛 고점" in n]
+    big = [(p, n) for p, n in big if e * 0.75 <= p < (float(s2) if s2 else e * 0.92)]
+    if big:                                                           # 장기: 1년 매물대·옛 고점 중 큰 지지 아래
+        p_, n_ = big[0]
+        s3, whys = p_ * 0.97, f"1년 {n_} {p_:,.0f}원 −3%"
+    elif ma200 and ma200 < e:
         s3, whys = max(ma200 * 0.97, e * 0.80), "200일선 −3%"
     else:
         s3, whys = e * 0.85, "200일선 아래라 −15%"
     put("장기", t3, s3, why3, whys, "6개월~1년")
     return out
+
+
+def support_levels(h: pd.DataFrame, price: float, look: int = 120) -> list[tuple[float, str]]:
+    """현재가 아래 지지 후보 (가까운 순)
+    - 돌파한 저항(역할 전환): 최근 look 봉의 스윙 고점(좌우 5봉) 중 지금 가격 아래로 내려온 것 = 뚫고 올라선 옛 저항 → 지지
+    - 매물대: 최근 120일 가격대별 거래량 상위 노드 중 현재가 아래
+    - 20일 박스 상단(이미 넘었을 때), 20·60·120일선"""
+    hh = h.tail(look + 10)
+    hi, lo, cl, vol = (hh[x].astype(float) for x in ("고가", "저가", "종가", "거래량"))
+    out = []
+    v = hi.values
+    for i in range(5, len(v) - 5):                                   # 스윙 고점
+        if v[i] == v[i - 5:i + 6].max() and v[i] < price * 0.995 and cl.iloc[i + 1:].max() > v[i]:
+            out.append((float(v[i]), "돌파한 옛 고점"))
+    tp = (hi + lo + cl) / 3
+    try:                                                              # 매물대 (거래량 노드)
+        bins = np.linspace(float(lo.min()), float(hi.max()), 25)
+        idx = np.clip(np.digitize(tp.values, bins) - 1, 0, len(bins) - 2)
+        volb = np.bincount(idx, weights=vol.values, minlength=len(bins) - 1)
+        centers = (bins[:-1] + bins[1:]) / 2
+        for k in np.argsort(volb)[::-1][:6]:
+            if centers[k] < price * 0.995:
+                out.append((float(centers[k]), "매물대"))
+    except Exception:  # noqa: BLE001
+        pass
+    box = float(hi.iloc[-21:-1].max()) if len(hi) > 21 else None
+    if box and box < price * 0.995:
+        out.append((box, "20일 박스 상단"))
+    c_all = h["종가"].astype(float)
+    for n in (20, 60, 120):
+        if len(c_all) >= n:
+            m = float(c_all.tail(n).mean())
+            if m < price * 0.995:
+                out.append((m, f"{n}일선"))
+    out.sort(key=lambda x: -x[0])
+    merged = []                                                       # 1% 안쪽으로 겹치면 하나로 (이름은 합침)
+    for p, n in out:
+        if merged and abs(merged[-1][0] / p - 1) < 0.01:
+            if n not in merged[-1][1]:
+                merged[-1] = (merged[-1][0], merged[-1][1] + "·" + n)
+        else:
+            merged.append((p, n))
+    return merged
+
+
+def support_stop(h: pd.DataFrame, entry: float, atr: float | None, depth: int = 0) -> tuple[float | None, str]:
+    """지지 기준 손절: depth 번째(0 = 가장 가까운) 의미 있는 지지 바로 아래(−0.3×ATR).
+    진입가에서 0.5×ATR 보다 가까운 지지는 건너뛰고, 단기(depth 0)는 2.5×ATR 보다 멀면 쓰지 않음(None)"""
+    if not atr:
+        return None, ""
+    allsup = [(p, n) for p, n in support_levels(h, entry) if entry - p >= 0.5 * atr]
+    # 돌파한 옛 고점·매물대·박스 상단 같은 가격 구조를 먼저, 이동평균선만 있는 자리는 그다음
+    struct = [x for x in allsup if any(k in x[1] for k in ("옛 고점", "매물대", "박스"))]
+    sups = struct if len(struct) > depth else allsup
+    if len(sups) <= depth:
+        return None, ""
+    p, n = sups[depth]
+    stop = p - 0.3 * atr
+    if depth == 0 and entry - stop > 2.5 * atr:
+        return None, ""
+    return stop, f"{n} {p:,.0f}원 아래"

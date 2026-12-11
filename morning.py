@@ -119,6 +119,16 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
             row["MA10"] = round(float(hist["종가"].tail(10).mean()))
             row["ATR"] = round(a22) if a22 else None
             row["익절방식"] = "단기 스윙 A"
+            # 오르는 중인 보유 종목의 단기 손절: +1R 도달 후에는 매수가와 '돌파한 옛 고점·매물대' 지지 중 높은 값(지지 아래 −0.3ATR)
+            trail_stop, trail_why = (lv["무효화"] if lv["무효화"] < close else None), "진입가−ATR"
+            if row.get("익절1R") and close >= row["익절1R"]:
+                sp_, sn_ = L.support_stop(hist, close, a22, 0) if a22 else (None, "")
+                cand_ = [(buy, "매수가(본전)")] + ([(sp_, sn_)] if sp_ and sp_ < close else []) + [(row["MA10"], "10일선")]
+                cand_ = [x for x in cand_ if x[0] < close]
+                if cand_:
+                    trail_stop, trail_why = max(cand_, key=lambda x: x[0])
+                    trail_why = f"{trail_why} (+1R 도달 후 올린 손절)"
+            row["추적손절"], row["추적손절근거"] = (round(trail_stop) if trail_stop else None), trail_why
             try:
                 import groups as G
                 row.update(G.horizons(hist["종가"]))
@@ -126,10 +136,7 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
                                                    "2차저항": lv.get("2차저항"), "2차근거": lv.get("2차근거"),
                                                    "무효화": float(ex.get("합의_손절") or lv["무효화"]) if (ex.get("합의_손절") or 0) < close else None,
                                                    # 단기: +1R 을 넘긴 보유 종목은 규칙상 손절이 매수가(본전)·10일선으로 올라감
-                                                   "스윙손절": (max(buy, row["MA10"]) if row.get("익절1R") and close >= row["익절1R"] and max(buy, row["MA10"]) < close
-                                                               else lv["무효화"] if lv["무효화"] < close else None)}))
-                if row.get("익절1R") and close >= row["익절1R"] and row.get("단기_근거"):
-                    row["단기_근거"] = row["단기_근거"].replace("손절 진입가−ATR", "손절 매수가·10일선 중 높은 값(+1R 도달 후)")
+                                                   "스윙손절": trail_stop, "스윙손절근거": trail_why, "ATR": a22 or None}))
             except Exception:  # noqa: BLE001
                 pass
             row.update({

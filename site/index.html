@@ -88,7 +88,7 @@
   .hz-t td small { display: block; font-size: 11px; color: var(--faint); } .hz-t td.up { color: var(--up); } .hz-t td.down { color: var(--down); }
   .hz-f { font-size: 11px; color: var(--sub); line-height: 1.5; margin-top: 6px; }
   .hz-h { padding: 8px 4px 2px; } .hz-h b { display: block; font-size: 14px; } .hz-h span { font-size: 12px; color: var(--sub); }
-  .hz-t tr.rec td { background: color-mix(in srgb, var(--ok) 10%, transparent); } .hz-t tr.rec td:first-child b::after { content: " 추천"; font-size: 10px; color: var(--ok); }
+  .hz-t tr.rec td { background: color-mix(in srgb, var(--ok) 10%, transparent); } .hz-t tr.rec td:first-child b::after { content: " 적합"; font-size: 10px; color: var(--ok); }
   .rg-tf.tf-stock { margin-top: 10px; gap: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   .rg-tf.tf-stock .tf { display: flex; align-items: baseline; gap: 6px; padding: 7px 10px; border: 0; border-radius: 0; background: transparent; }
   .rg-tf.tf-stock .tf + .tf { border-left: 1px solid var(--line); }
@@ -921,7 +921,7 @@ function mergedCard(it, day) {
     const c0 = it.primary.c, mk = c0["시장"] === "KOSPI" ? "코스피" : c0["시장"] === "KOSDAQ" ? "코스닥" : c0["시장"];
     const rl = el("div", `rr regline ${rg["국면"] === "하락장" ? "bad" : ""}`, `시장(${mk} 지수) ${rg["국면"]} → ${rg["대응"]}`);
     cd.insertBefore(rl, cd.children[2]);
-    { const tr = tfRow(c0, c0["진입참고"], { rg: rg["국면"] }); if (tr) cd.insertBefore(tr, cd.children[3]); }
+    { const tr = tfRow(c0, c0["진입참고"], { rg: rg["국면"], buy: BUY().includes(it.primary.key) && rrOk(c0) }); if (tr) cd.insertBefore(tr, cd.children[3]); }
     if (c0["업종추세"] || c0["상승테마"]) {
       const up = c0["업종추세"] === "상승" || c0["상승테마"];
       const own = el("div", `rr regline ${up ? "good" : ""}`, `종목 흐름: 업종 ${c0["업종"] || ""} ${c0["업종추세"] || "-"}${c0["상승테마"] ? ` · 상승 테마 ${c0["상승테마"]}` : " · 상승 테마 없음"}${up && rg["국면"] === "하락장" ? " → 지수는 하락장이지만 섹터·테마는 상승 흐름" : ""}`);
@@ -1433,7 +1433,7 @@ function renderMorning(statsBox, append = false) {
     lvl("1차 저항", n["1차저항"], n["1차저항"] ? `진입가 대비 ${pct(n["1차저항"] / n["진입참고"] - 1)}` : null);
     k.append(lb);
     if (n["진입근거"]) k.append(el("div", `zone ${n["진입상태"] === "지금 구간" ? "go" : "wait"}`, `진입 자리: ${n["진입근거"]}`));
-    { const tr = tfRow(n, n["진입참고"], { rg: n["국면"] }); if (tr) k.append(tr); const f = flowLine(n); if (f) k.append(f); }
+    { const tr = tfRow(n, n["진입참고"], { rg: n["국면"], buy: !!n["검증통과"] }); if (tr) k.append(tr); const f = flowLine(n); if (f) k.append(f); }
     { const sz = sizing(n["진입참고"], n["무효화"], { t1: n["1차저항"], t2: n["2차저항"], sw: n["스윙손절"], atr: n["ATR"], rg: n["국면"] }); if (sz) k.append(sz); }
     if (n["국면"]) k.append(el("div", `rr regline ${n["국면"] === "하락장" ? "bad" : ""}`, `${n["국면"]} → ${n["대응"] || ""}`));
     if (n["고수조건"]) { const v = verifiedConds(n["전략"]); const tg = el("div", "xtags"); String(n["고수조건"]).split(",").filter(Boolean).forEach((x) => tg.append(el("span", v.includes(x) ? "tag ver" : "tag ok", v.includes(x) ? `${x} ✓검증` : x))); k.append(tg); }
@@ -1952,17 +1952,24 @@ function horizonTable(x, base, opt = {}) {
   };
   const W = (v) => `${v >= 0 ? "+" : "−"}${Math.abs(Math.round(v)).toLocaleString("ko-KR")}원`;
   // 추천 기간: 백테스트로 검증된 건 단기 스윙. 중기·장기 추세가 모두 상승이면 중기 보유를 '고려'로 표시
-  const midOk = /상승/.test(x["중기추세"] || "") && /상승/.test(x["장기추세"] || "");
+  // 기간별 적합 여부: 단기 = 매수 후보(검증된 규칙) 또는 손익비 1.5↑ / 중기 = 중기 추세 상승 + 손익비 1.5↑ / 장기 = 중기·장기 추세 상승 + 손익비 2↑
+  const up = (v) => /상승/.test(v || "");
+  const fit = {
+    "단기": opt.buy || (x["단기_손익비"] ?? 0) >= 1.5,
+    "중기": up(x["중기추세"]) && (x["중기_손익비"] ?? 0) >= 1.5,
+    "장기": up(x["중기추세"]) && up(x["장기추세"]) && (x["장기_손익비"] ?? 0) >= 2,
+  };
+  const fits = Object.keys(fit).filter((k) => fit[k]);
   const box = el("div", "hz");
   const head = el("div", "hz-h");
-  head.append(el("b", null, opt.hold ? "기간별 대응" : "추천: 단기 스윙"));
-  head.append(el("span", null, opt.hold ? "단기는 운영 규칙, 중기·장기는 참고" : midOk ? "백테스트로 검증된 기간 · 중기·장기 추세도 상승이라 중기 보유도 고려할 만함" : "백테스트로 검증된 기간 · 중기·장기는 참고"));
+  head.append(el("b", null, opt.hold ? "기간별 대응" : fits.length ? `적합 기간: ${fits.join(" · ")}` : "적합 기간 없음"));
+  head.append(el("span", null, opt.hold ? "단기는 운영 규칙, 중기·장기는 참고" : "단기만 백테스트로 검증된 규칙이고, 중기·장기는 추세와 손익비로 본 참고"));
   box.append(head);
   const tb = el("table", "hz-t"); const hr = el("tr");
   [["기간", ""], ["추세", ""], ["목표", "n"], ["손절", "n"], ["손익비", "n"]].forEach(([h, c]) => hr.append(el("th", c || null, h))); tb.append(hr);
   for (const [n, per] of [["단기", "3~20일"], ["중기", "1~3개월"], ["장기", "6개월~1년"]]) {
     const tg = x[`${n}_목표`], st = x[`${n}_손절`], q = qty(st);
-    const tr = el("tr", n === "단기" && !opt.hold ? "rec" : null);
+    const tr = el("tr", !opt.hold && fit[n] ? "rec" : null);
     const c0 = el("td"); c0.append(el("b", null, n)); c0.append(el("small", null, per + (q ? `\n${q.toLocaleString()}주` : ""))); tr.append(c0);
     tr.append(el("td", cls(x[`${n}추세`]), x[`${n}추세`] || "-"));
     tr.append(el("td", "n up", tg ? `${num(tg)}\n${pc(tg)}${q ? "\n" + W(q * (tg - b)) : ""}` : "-"));

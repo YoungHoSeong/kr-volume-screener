@@ -464,6 +464,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                   short: str | None = None, limit_all: bool = False, group_gate: str | None = None,
                   us_prio: bool = False, entry_close: bool = False, candle: str | None = None,
                   turn_try: bool = False, us_crash: bool = False, no_oversold: bool = False,
+                  sup_stop: bool = False,
                   capital: float = 10_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -486,6 +487,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
     - us_prio=True: 같은 날 후보 중 전날 밤 미국 연결 섹터가 +1.5% 이상인 종목을 먼저 (그 다음 총점)
     - entry_close=True: 신호일 종가에 매수(종가베팅, 넥스트레이드 종가매매시장 가정). 다음날 시가부터 손절 판정
     - candle='음봉'/'양봉': 신호일 캔들이 음봉(종가<시가)·양봉인 후보만
+    - sup_stop=True: 단기 스윙 손절을 진입가−ATR 대신 '돌파한 옛 고점·매물대' 지지 바로 아래(−0.3ATR, 0.5~2.5ATR 범위)로
     - no_oversold=True: 과대낙폭(20일 −25%↓, 20일선 이격 85%↓, RSI14 25↓ 중 하나) 후보 제외
     - short='C': 단기 스윙 손절·시간 손절은 A와 같고, 익절은 장대양봉(시가 대비 종가 +5%↑, 수익 중)인 날 종가에 전량
     - turn_try=True: 지수 하락장이어도 '전환 시도'(지수 > 20일선, 20일선이 5일 전보다 높음, 지수 < 60일선)면 눌림목만 비중 10%로 매수
@@ -574,6 +576,10 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                 stop0 = o["손절"]
                 if short and atr0:
                     stop0 = max(stop0, fill - atr0)
+                    if sup_stop:                                  # 돌파한 옛 고점·매물대 지지 바로 아래 (전날까지 데이터)
+                        sp_, _ = L.support_stop(h0.iloc[:k0], fill, atr0, 0)
+                        if sp_ and sp_ < fill:
+                            stop0 = sp_
                 amt = min(cash, equity(d) * o.get("비중", slot))
                 if risk:                                         # 한 종목 손절 손실 ≤ 총자산 × risk
                     amt = min(amt, equity(d) * risk / (fill - stop0) * fill)
@@ -1190,6 +1196,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
                 ("26 16번 + 하락장 속 '전환 시도'면 눌림목 매수", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "turn_try": True}),
                 ("27 미장 급락 다음날 갭하락 시초가 매수(업종·테마 상승)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "us_crash": True, "rr_gate": False}),
                 ("32 16번 + 과대낙폭 후보 제외", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "no_oversold": True}),
+                ("33 16번 + 지지(돌파한 옛 고점·매물대) 기준 손절", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "sup_stop": True}),
                 ("28 VCP(변동성 수축) 단기 스윙", {"only": ("vcp",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("29 볼린저 스퀴즈 단기 스윙", {"only": ("squeeze",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
                 ("30 OBV 매집 다이버전스 단기 스윙", {"only": ("obv",), "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A"}),
