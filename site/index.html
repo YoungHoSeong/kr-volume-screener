@@ -710,7 +710,11 @@ function renderLeadersThemes(l, day) {
 // 포지션 크기: 시드 × 1회 손실 한도(2%) ÷ 1주당 손실폭, 종목당 비중 상한(국면별 20/15/10%), 최대 6종목
 // 내 시드: 이 기기(localStorage) 우선, 없으면 GitHub 변수 SEED(다른 기기와 공유). 가상 매매 계좌(1,000만원)와는 별개
 const acct = {
-  get() { let v = 0; try { v = Number(localStorage.getItem("krvs_acct")) || 0; } catch (e) { /* 저장 불가 환경 */ } return v || Number(DATA?.my_seed) || 0; },
+  raw() { let v = 0; try { v = Number(localStorage.getItem("krvs_acct")) || 0; } catch (e) { /* 저장 불가 환경 */ } return v || Number(DATA?.my_seed) || 0; },
+  held() { return (DATA?.morning?.["보유"] || []).reduce((t, h) => t + (Number(h["매수가"]) || 0) * (Number(h["수량"]) || 0), 0); },
+  // 입력한 시드가 이미 산 금액보다 작으면 말이 안 되므로, 보유 매수금액을 시드의 최소값으로 쓴다
+  get() { const r = this.raw(); return r ? Math.max(r, this.held()) : 0; },
+  short() { const r = this.raw(); return r > 0 && this.held() > r; },
   isSet() { return this.get() > 0; },
   set(v) { try { localStorage.setItem("krvs_acct", String(v)); } catch (e) { /* 저장 불가 환경 */ } } };
 const SLOT = { "상승장": 0.20, "횡보장": 0.15, "하락장": 0.10 };   // 집중 운용: 최대 6종목
@@ -781,7 +785,7 @@ function holdPlan(h) {
     const td = el("td"); td.append(el("b", null, b)); td.append(el("small", null, d)); tr.append(td); tb.append(tr);
   }
   const hh = el("div", "plan-h"); hh.append(el("b", null, `단기 스윙 대응 · 내 시드 ${man(A)} 기준`));
-  hh.append(el("span", null, `이 종목 매수금액 ${won(B * q)} = 시드의 ${(B * q / A * 100).toFixed(1)}% (${h["국면"] || ""} 상한 ${Math.round(slot * 100)}%)`));
+  hh.append(el("span", null, `이 종목 매수금액 ${won(B * q)} = 시드의 ${(B * q / A * 100).toFixed(1)}% (${h["국면"] || ""} 상한 ${Math.round(slot * 100)}%)${acct.short() ? ` · 입력한 시드 ${man(acct.raw())}가 보유 금액보다 작아 ${man(A)}로 계산` : ""}`));
   box.append(hh);
   box.append(tb);
   return box;
@@ -804,6 +808,7 @@ function acctInput() {
   w.append(el("span", null, "내 시드"));
   w.append(el("b", null, won(acct.get())));
   w.append(el("small", null, "기준 수량 · 최대 6종목 · 1종목 손실 2%"));
+  if (acct.short()) w.append(el("div", "seednote", `입력한 시드 ${man(acct.raw())}보다 보유 종목 매수금액(${man(acct.held())})이 커서 ${man(acct.get())}을 시드로 계산합니다. 실제 시드(현금 + 보유 금액)를 입력해 주세요.`));
   const b = el("button", "logout", "변경"); b.type = "button"; b.onclick = openSettings; w.append(b);
   if (SEED_NOTE) { w.append(el("div", "seednote", SEED_NOTE)); SEED_NOTE = ""; }
   return w;
