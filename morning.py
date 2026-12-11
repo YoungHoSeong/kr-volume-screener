@@ -396,7 +396,8 @@ def main():
         import groups as G
         us = {} if os.getenv("SKIP_THEMES") else G.fetch_us((now - timedelta(days=12)).strftime("%Y%m%d"))
         if us:
-            last = max(s_.index[-1] for s_ in us.values())
+            ref_s = us.get("^GSPC") if us.get("^GSPC") is not None else next(iter(us.values()))
+            last = ref_s.index[-1]                                  # 기준일 = 미국 주식 세션 (환율은 24시간이라 제외)
             mv = G.us_group_moves(us, last)
             out["미장"] = {"기준일": last.strftime("%Y%m%d"), "지수": G.us_index_moves(us),
                          "섹터": sorted(({"그룹": g, "등락": v, "국내": ", ".join(k for gg, _, ks in G.US_LINKS if gg == g for k in ks[:4]),

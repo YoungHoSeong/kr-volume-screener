@@ -93,6 +93,16 @@ def fetch_us(start: str, end: str | None = None) -> dict[str, pd.Series]:
                     out[t] = s.astype(float)
             except Exception:  # noqa: BLE001
                 pass
+        for t in [x for x in us_tickers() if x not in out]:          # 한꺼번에 받다 빠진 티커는 하나씩 다시
+            try:
+                s = yf.Ticker(t).history(start=pd.Timestamp(start).strftime("%Y-%m-%d"), auto_adjust=True)["Close"].dropna()
+                if end:
+                    s = s[s.index.tz_localize(None) <= pd.Timestamp(end) + pd.Timedelta(days=1)] if s.index.tz is not None else s
+                if len(s):
+                    s.index = pd.to_datetime(s.index).tz_localize(None).normalize()
+                    out[t] = s.astype(float)
+            except Exception:  # noqa: BLE001
+                pass
         return out
     except Exception as e:  # noqa: BLE001
         print(f"  미국장 수집 실패: {type(e).__name__}", file=sys.stderr)

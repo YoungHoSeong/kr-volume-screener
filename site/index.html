@@ -111,8 +111,8 @@
   .pp-spark { width: 100%; height: 64px; margin-top: 12px; display: block; }
   .pp-spark polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; } .pp-spark .up { stroke: var(--up); } .pp-spark .down { stroke: var(--down); }
   .pp-spark .base { stroke: var(--line); stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
-  .pp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; margin-top: 12px; background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-  .pp-grid div { background: var(--card); padding: 10px 12px; } .pp-grid b { display: block; font-size: 16px; } .pp-grid span { font-size: 12px; color: var(--sub); }
+  .pp-grid { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 12px; border-top: 1px solid var(--line); border-left: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .pp-grid div { background: var(--card); padding: 10px 12px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); } .pp-grid b { display: block; font-size: 16px; } .pp-grid span { font-size: 12px; color: var(--sub); }
   .pp-dl { margin-top: 14px; border: 1px solid var(--line); background: var(--soft); color: var(--ink); font: inherit; font-size: 13px; font-weight: 600; padding: 9px 14px; border-radius: 9px; cursor: pointer; }
   .regime .rg-big, .regime .rg-more { grid-column: 1 / -1; margin-top: 8px; }
   .regime .rg-tl { margin-top: 8px; }
@@ -218,6 +218,9 @@
   .aijudge { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: var(--soft); border: 1px solid var(--line); }
   .aijudge b { font-size: 13px; color: var(--accent); }
   .aijudge p { margin: 6px 0 0; font-size: 14px; line-height: 1.7; }
+  .clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  button.more { margin-top: 6px; border: 0; background: none; color: var(--accent); font: inherit; font-size: 13px; padding: 0; cursor: pointer; }
+  .ai.md { white-space: normal; } .ai.md p { margin: 0 0 10px; }
   .md { line-height: 1.7; }
   .md h2 { font-size: 17px; margin: 20px 0 8px; } .md h2:first-child { margin-top: 0; }
   .md h3 { font-size: 15px; margin: 16px 0 6px; }
@@ -1110,10 +1113,7 @@ function render() {
     const tb = TABS.find((x) => x.key === CUR.strat);
     $("desc").textContent = tb.desc;
     const mg = merged(day), list = CUR.strat === "buy" ? mg.buy : mg.watch;
-    const s0 = $("stats"); s0.replaceChildren();
-    stat(s0, "매수 후보", String(mg.buy.length));
-    stat(s0, "관찰", String(mg.watch.length));
-    stat(s0, "바닥 패턴 완성", String(mg.watch.concat(mg.buy).filter((it) => it.ents.some((e) => e.key === "bottom")).length));
+    $("stats").replaceChildren();                       // 개수는 탭에 이미 표시되므로 중복 통계 줄은 두지 않음
     const l = $("list"); l.replaceChildren();
     l.append(acctInput());
     if (CUR.strat === "buy" && day.ai_brief) {
@@ -1137,10 +1137,16 @@ function render() {
       l.append(el("div", "rr", G.map(([k, nm]) => `${nm} ${by[k].length}`).join(" · ")));
       for (const [k, nm, ds] of G) {
         if (!by[k].length) continue;
-        const d = el("details", "wgrp"); d.open = true;
+        const d = el("details", "wgrp"); d.open = k === "rr" || k === "bottom";
         const sm = el("summary"); sm.append(el("b", null, nm)); sm.append(el("span", "n", String(by[k].length))); d.append(sm);
         d.append(el("div", "rr wg-desc", ds));
-        for (const it of by[k]) d.append(mergedCard(it, day));
+        const SHOW = 5;
+        by[k].slice(0, SHOW).forEach((it) => d.append(mergedCard(it, day)));
+        if (by[k].length > SHOW) {
+          const mb = el("button", "pp-dl", `${by[k].length - SHOW}종목 더 보기`); mb.type = "button";
+          mb.onclick = () => { by[k].slice(SHOW).forEach((it) => d.insertBefore(mergedCard(it, day), mb)); mb.remove(); };
+          d.append(mb);
+        }
         l.append(d);
       }
     }
@@ -1320,7 +1326,13 @@ function renderHoldings(statsBox, append = false) {
       kv(g, "20일 고점 대비", pct(h["20일고점대비"]));
       k.append(g);
       const ex = h["전문가"];
-      if (h["AI판단"]) { const a = el("div", "aijudge"); a.append(el("b", null, "AI 종합 판단")); a.append(el("p", null, h["AI판단"])); k.append(a); }
+      if (h["AI판단"]) {
+        const a = el("div", "aijudge"); a.append(el("b", null, "AI 종합 판단"));
+        const p_ = el("p", "clamp", h["AI판단"]); a.append(p_);
+        const mb = el("button", "more", "더 보기"); mb.type = "button";
+        mb.onclick = () => { const o = p_.classList.toggle("clamp"); mb.textContent = o ? "더 보기" : "접기"; };
+        a.append(mb); k.append(a);
+      }
       if (ex && ex["규칙별"]) {
         const d = el("details", "rules");
         d.append(el("summary", null, `전문가 규칙 ${ex["규칙별"].length}개 · 손절선 밀집 ${ex["손절선_밀집"]}개` + (ex["와이코프"] ? ` · 와이코프: ${ex["와이코프"]["단계"]}` : "")));
@@ -1357,7 +1369,7 @@ function renderMorning(statsBox, append = false) {
 
   const head = el("div", "card");
   head.append(el("div", "rr", `작성 ${String(mm["작성시각"]).replace("T", " ").slice(0, 16)} · 기준일 ${fmtD(mm["기준일"])} 종가`));
-  if (mm["AI"]) { head.append(el("h3", null, "오늘 체크포인트")); head.append(el("div", "ai", mm["AI"])); }
+  if (mm["AI"]) { head.append(el("h3", null, "오늘 체크포인트")); const ai = el("div", "ai md"); ai.append(mdToNodes(String(mm["AI"]).replace(/^\*([^*\n].*[^*\n])\*$/gm, "$1"))); head.append(ai); }
   else if (mm["전일_브리핑_요약"]) head.append(el("div", "ai", mm["전일_브리핑_요약"]));
   l.append(head);
 
