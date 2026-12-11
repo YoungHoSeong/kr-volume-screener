@@ -124,6 +124,11 @@ def regime_now(ib: pd.DataFrame) -> dict | None:
            "MA20": round(float(seg.tail(20).mean()), 2), "MA60": round(float(seg.tail(60).mean()), 2),
            "ADX": _adx(ib.iloc[:k + 1]), "대응": PLAYBOOK_TEXT[lab[d]],
            "지속일": n, "시작일": since, "최근흐름": segs, "최근분포": dist}
+    try:
+        import charts as CH
+        out["차트"] = CH.index_series(ib.iloc[:k + 1])
+    except Exception:  # noqa: BLE001
+        pass
     bt = big_trend(seg)
     if bt:
         out.update(bt)

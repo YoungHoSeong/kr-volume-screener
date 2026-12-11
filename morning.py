@@ -117,6 +117,11 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
             lv["무효화"] = round(sw)
             row["익절1R"] = round(buy + (buy - sw)) if buy > sw else None
             row["MA10"] = round(float(hist["종가"].tail(10).mean()))
+            try:
+                import charts as CH
+                row["차트"] = CH.series(hist)
+            except Exception:  # noqa: BLE001
+                pass
             row["ATR"] = round(a22) if a22 else None
             row["익절방식"] = "단기 스윙 A"
             # 오르는 중인 보유 종목의 단기 손절: +1R 도달 후에는 매수가와 '돌파한 옛 고점·매물대' 지지 중 높은 값(지지 아래 −0.3ATR)

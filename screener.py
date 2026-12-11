@@ -1303,6 +1303,20 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         print(f"[국면] " + " · ".join(f"{k} {v['국면']}" for k, v in regimes.items()), file=sys.stderr)
     except Exception as e:  # noqa: BLE001
         print(f"  국면 판별 실패: {e!r}", file=sys.stderr)
+    # 차트용 일봉 (후보·관찰 카드에 그릴 종목만)
+    try:
+        import charts as CH
+        codes = {r.get("종목코드") for lst in (res_a, res_b, res_c, res_d, res_e, res_f, res_g, watch) for r in (lst or [])}
+        ch = {}
+        for t in sorted(c for c in codes if c and c in hists):
+            sr = CH.series(sanitize(hists[t]))
+            if sr:
+                ch[t] = sr
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "charts.json").write_text(json.dumps(ch, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        print(f"[차트] {len(ch)}종목", file=sys.stderr)
+    except Exception as e:  # noqa: BLE001
+        print(f"  차트 데이터 실패: {type(e).__name__}", file=sys.stderr)
     _write(out_dir, d, cfg, res_a, excluded, calendar_flags(base),
            {"quiet": (res_b, rej_b), "dryup": (res_c, rej_c), "reversal": (res_d, rej_d), "pullback": (res_e, rej_e),
             "shot": (res_f, rej_f), "bottom": (res_g, {})},

@@ -319,6 +319,27 @@
     .regime .rg-name { font-size: 22px; }
   }
   @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+  /* 차트 (SVG, 외부 라이브러리 없음) */
+  .ch { width: 100%; height: auto; display: block; margin: 10px 0 4px; overflow: visible; }
+  .ch text { font-size: 15px; fill: var(--sub); font-family: inherit; }
+  .ch .cu { fill: var(--up); stroke: var(--up); } .ch .cd { fill: var(--down); stroke: var(--down); }
+  .ch .wick { stroke-width: 1.2; }
+  .ch .m20 { fill: none; stroke: #E0A800; stroke-width: 1.8; } .ch .m60 { fill: none; stroke: #8A5CF6; stroke-width: 1.8; }
+  .ch .m200 { fill: none; stroke: var(--faint); stroke-width: 1.6; stroke-dasharray: 5 4; }
+  .ch .idx { fill: none; stroke: var(--ink); stroke-width: 2; }
+  .ch .grid { stroke: var(--line); stroke-width: 1; }
+  .ch .vp { fill: var(--faint); opacity: .28; }
+  .ch .lv { stroke-width: 1.4; stroke-dasharray: 6 4; fill: none; }
+  .ch .k-stop { stroke: var(--bad); fill: var(--bad); } .ch text.k-stop { stroke: none; }
+  .ch .k-tgt { stroke: var(--ok); fill: var(--ok); } .ch text.k-tgt { stroke: none; }
+  .ch .k-buy { stroke: var(--ink); fill: var(--ink); } .ch text.k-buy { stroke: none; }
+  .ch .k-cur { stroke: var(--accent); fill: var(--accent); } .ch text.k-cur { stroke: none; font-weight: 700; }
+  .ch .k-ref { stroke: var(--faint); fill: var(--faint); } .ch text.k-ref { stroke: none; }
+  .ch .seg-loss { fill: var(--bad-bg); } .ch .seg-gain { fill: var(--ok-bg); }
+  .ch .band-up { fill: var(--up); opacity: .09; } .ch .band-down { fill: var(--down); opacity: .09; } .ch .band-flat { fill: var(--faint); opacity: .08; }
+  .regime .chbox { grid-column: 1 / -1; width: 100%; }
+  .ch-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--sub); margin: 0 0 6px; }
+  .ch-legend i { display: inline-block; width: 14px; height: 0; border-top: 2px solid; vertical-align: middle; margin-right: 4px; }
 </style>
 </head>
 <body>
@@ -757,6 +778,144 @@ function sizing(entry, stop, o = {}) {
   if (o.t1) box.append(el("div", "plan-f", `참고: 1차 저항 ${num(o.t1)}원${o.t2 ? ` · 2차 저항 ${num(o.t2)}원` : ""}. 백테스트(1천만원)에서 이 규칙이 상승장·하락장 두 구간 모두 플러스였습니다.`));
   return box;
 }
+
+// ───────── 차트 (SVG) ─────────
+const SVGNS = "http://www.w3.org/2000/svg";
+function sv(tag, attrs = {}, parent) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) if (v != null) e.setAttribute(k, v);
+  if (parent) parent.append(e);
+  return e;
+}
+const svText = (p, x, y, t, cls, anchor = "start") => { const e = sv("text", { x, y, class: cls, "text-anchor": anchor }, p); e.textContent = t; return e; };
+const kfmt = (v) => Math.round(v).toLocaleString("ko-KR");
+function legend(items) {
+  const d = el("div", "ch-legend");
+  for (const [label, color, dash] of items) { const s = el("span"); const i = el("i"); i.style.borderTopColor = color; if (dash) i.style.borderTopStyle = "dashed"; s.append(i, label); d.append(s); }
+  return d;
+}
+// 라벨 겹침 풀기: y 순으로 최소 간격
+function spread(items, gap, lo, hi) {
+  const a = [...items].sort((p, q) => p.y - q.y);
+  for (let i = 1; i < a.length; i++) if (a[i].y - a[i - 1].y < gap) a[i].y = a[i - 1].y + gap;
+  const over = a.length ? a.at(-1).y - hi : 0;
+  if (over > 0) { a.forEach((x) => (x.y -= over)); for (let i = a.length - 2; i >= 0; i--) if (a[i + 1].y - a[i].y < gap) a[i].y = a[i + 1].y - gap; }
+  a.forEach((x) => (x.y = Math.max(lo, x.y)));
+  return a;
+}
+
+// 종목 일봉 차트: 캔들 + 20/60일선 + 매물대 + 가격 레벨 가로선
+// levels: [{p, t(라벨), k: stop|tgt|buy|cur|ref}]
+function candleChart(sr, levels = []) {
+  if (!sr || !sr.c?.length) return null;
+  const n = sr.c.length, W = 600, H = 250, padR = 118, padT = 8, padB = 22, pw = W - padR, ph = H - padT - padB;
+  const lows = sr.l.filter((v) => v != null), highs = sr.h.filter((v) => v != null);
+  let mn = Math.min(...lows), mx = Math.max(...highs);
+  const last = sr.c.at(-1);
+  const lv = levels.filter((x) => x && x.p > 0);
+  for (const x of lv) { if (x.p >= last * 0.7 && x.p <= last * 1.5) { mn = Math.min(mn, x.p); mx = Math.max(mx, x.p); } }
+  const pad = (mx - mn) * 0.04 || mx * 0.02; mn -= pad; mx += pad;
+  const y = (v) => padT + (1 - (v - mn) / (mx - mn)) * ph, bw = pw / n;
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "ch", role: "img", "aria-label": "일봉 차트" });
+  for (let i = 0; i <= 3; i++) sv("line", { x1: 0, x2: pw, y1: padT + (ph * i) / 3, y2: padT + (ph * i) / 3, class: "grid" }, svg);
+  if (sr.vp && sr.vp.hi > sr.vp.lo) {                     // 매물대: 오른쪽 끝에서 왼쪽으로
+    const vmax = Math.max(...sr.vp.v) || 1, nb = sr.vp.v.length, st = (sr.vp.hi - sr.vp.lo) / nb;
+    sr.vp.v.forEach((v, i) => {
+      const y0 = y(sr.vp.lo + st * (i + 1)), y1 = y(sr.vp.lo + st * i), w = (v / vmax) * pw * 0.28;
+      if (y1 < padT || y0 > padT + ph) return;
+      sv("rect", { x: pw - w, y: Math.max(padT, y0), width: w, height: Math.max(1, Math.min(padT + ph, y1) - Math.max(padT, y0) - 1), class: "vp" }, svg);
+    });
+  }
+  for (let i = 0; i < n; i++) {
+    const o = sr.o[i], c = sr.c[i], h = sr.h[i], l = sr.l[i];
+    if ([o, c, h, l].some((v) => v == null)) continue;
+    const cls = c >= o ? "cu" : "cd", cx = i * bw + bw / 2;
+    sv("line", { x1: cx, x2: cx, y1: y(h), y2: y(l), class: `wick ${cls}` }, svg);
+    sv("rect", { x: cx - bw * 0.32, y: y(Math.max(o, c)), width: Math.max(1, bw * 0.64), height: Math.max(1, Math.abs(y(o) - y(c))), class: cls }, svg);
+  }
+  const line = (arr, cls) => {
+    const pts = arr.map((v, i) => (v == null ? null : `${(i * bw + bw / 2).toFixed(1)},${y(v).toFixed(1)}`)).filter(Boolean);
+    if (pts.length > 1) sv("polyline", { points: pts.join(" "), class: cls }, svg);
+  };
+  if (sr.m60) line(sr.m60, "m60");
+  if (sr.m20) line(sr.m20, "m20");
+  const labs = [];
+  for (const x of lv) {
+    const out = x.p < mn ? "↓" : x.p > mx ? "↑" : "";
+    const yy = Math.min(padT + ph, Math.max(padT, y(x.p)));
+    if (!out) sv("line", { x1: 0, x2: pw, y1: yy, y2: yy, class: `lv k-${x.k}` }, svg);
+    labs.push({ y: yy + 5, t: `${out}${x.t} ${kfmt(x.p)}`, k: x.k });
+  }
+  for (const a of spread(labs, 16, padT + 10, padT + ph + 4)) svText(svg, pw + 6, a.y, a.t, `k-${a.k}`);
+  const fd = (d) => `${+d.slice(4, 6)}/${+d.slice(6, 8)}`;
+  svText(svg, 0, H - 4, fd(sr.d[0]), null);
+  svText(svg, pw, H - 4, fd(sr.d.at(-1)), null, "end");
+  const box = el("div", "chbox");
+  box.append(svg, legend([["20일선", "#E0A800"], ["60일선", "#8A5CF6"], ["손절", "var(--bad)", 1], ["목표", "var(--ok)", 1], ["회색 막대: 가격대별 거래량(매물대)", "var(--faint)"]]));
+  return box;
+}
+
+// 기간별 범위 차트: 같은 가격 축 위에 기간마다 손절 → 기준가 → 목표 막대, 매수가·현재가 세로선
+// rows: [{label, stop, tgt, marks?: [{p, t, k}]}], refs: [{p, t, k}]
+function rangeChart(rows, base, refs = []) {
+  rows = rows.filter((r) => r.stop && r.tgt);
+  if (!rows.length || !base) return null;
+  const W = 460, padL = 40, padR = 22, top = 32, rowH = 46, H = top + rows.length * rowH + 6;
+  const all = rows.flatMap((r) => [r.stop, r.tgt, ...(r.marks || []).map((m) => m.p)]).concat(refs.map((r) => r.p), [base]);
+  let mn = Math.min(...all), mx = Math.max(...all); const pad = (mx - mn) * 0.05 || mx * 0.02; mn -= pad; mx += pad;
+  const x = (v) => padL + ((v - mn) / (mx - mn)) * (W - padL - padR);
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "ch", role: "img", "aria-label": "기간별 손절·목표 범위" });
+  rows.forEach((r, i) => {
+    const yc = top + i * rowH + 16;
+    svText(svg, 0, yc + 5, r.label, null);
+    sv("rect", { x: x(r.stop), y: yc - 7, width: Math.max(1, x(base) - x(r.stop)), height: 14, rx: 3, class: "seg-loss" }, svg);
+    sv("rect", { x: x(base), y: yc - 7, width: Math.max(1, x(r.tgt) - x(base)), height: 14, rx: 3, class: "seg-gain" }, svg);
+    sv("line", { x1: x(r.stop), x2: x(r.stop), y1: yc - 9, y2: yc + 9, class: "lv k-stop", "stroke-dasharray": "none" }, svg);
+    sv("line", { x1: x(r.tgt), x2: x(r.tgt), y1: yc - 9, y2: yc + 9, class: "lv k-tgt", "stroke-dasharray": "none" }, svg);
+    svText(svg, x(r.stop), yc + 25, kfmt(r.stop), "k-stop", "middle");
+    svText(svg, x(r.tgt), yc + 25, kfmt(r.tgt), "k-tgt", "middle");
+    for (const m of r.marks || []) {
+      sv("circle", { cx: x(m.p), cy: yc, r: 5, class: `k-${m.k || "tgt"}` }, svg);
+      if (m.t) svText(svg, x(m.p), yc - 11, m.t, `k-${m.k || "tgt"}`, "middle");
+    }
+  });
+  const yb = H - 4;
+  let prevX = -1e9, row = 0;
+  for (const r of [...refs].filter((r) => r.p).sort((a, b) => a.p - b.p)) {
+    const xx = x(r.p);
+    sv("line", { x1: xx, x2: xx, y1: top - 4, y2: yb, class: `lv k-${r.k}` }, svg);
+    row = xx - prevX < 120 ? 1 - row : 0; prevX = xx;
+    svText(svg, Math.min(W - 44, Math.max(44, xx)), row ? 28 : 13, `${r.t} ${kfmt(r.p)}`, `k-${r.k}`, "middle");
+  }
+  return svg;
+}
+
+// 지수 차트: 종가 + 20/60/200일선, 배경은 국면 구간
+function indexChart(ch, segs) {
+  if (!ch || !ch.c?.length) return null;
+  const n = ch.c.length, W = 600, H = 150, padT = 6, padB = 18, ph = H - padT - padB;
+  const vals = [...ch.c, ...ch.m20, ...ch.m60, ...ch.m200].filter((v) => v != null);
+  let mn = Math.min(...vals), mx = Math.max(...vals); const pad = (mx - mn) * 0.04; mn -= pad; mx += pad;
+  const x = (i) => (i / (n - 1)) * W, y = (v) => padT + (1 - (v - mn) / (mx - mn)) * ph;
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, class: "ch", role: "img", "aria-label": "지수 차트" });
+  if (segs?.length) {
+    const idx = Object.fromEntries(ch.d.map((d, i) => [d, i]));
+    for (const g of segs) {
+      const a = idx[g["시작"]], b = idx[g["끝"]];
+      if (a == null || b == null) continue;
+      const cls = g["국면"] === "상승장" ? "band-up" : g["국면"] === "하락장" ? "band-down" : "band-flat";
+      sv("rect", { x: x(a) - W / n / 2, y: padT, width: Math.max(1, x(b) - x(a) + W / n), height: ph, class: cls }, svg);
+    }
+  }
+  const line = (arr, cls) => { const pts = arr.map((v, i) => (v == null ? null : `${x(i).toFixed(1)},${y(v).toFixed(1)}`)).filter(Boolean); if (pts.length > 1) sv("polyline", { points: pts.join(" "), class: cls }, svg); };
+  line(ch.m200, "m200"); line(ch.m60, "m60"); line(ch.m20, "m20"); line(ch.c, "idx");
+  const fd = (d) => `${+d.slice(4, 6)}/${+d.slice(6, 8)}`;
+  svText(svg, 0, H - 3, fd(ch.d[0]), null); svText(svg, W, H - 3, fd(ch.d.at(-1)), null, "end");
+  const box = el("div", "chbox");
+  box.append(svg, legend([["지수", "var(--ink)"], ["20일선", "#E0A800"], ["60일선", "#8A5CF6"], ["200일선", "var(--faint)", 1], ["배경: 붉은 상승장 · 푸른 하락장 · 회색 횡보장", "transparent"]]));
+  return box;
+}
+
 function holdStop(h) {
   // 보유 종목의 지금 손절가: +1R 도달 전에는 처음 손절, 도달 후에는 매수가(본전)와 돌파한 옛 고점·매물대 지지 중 높은 값
   const B = h["매수가"], C = h["종가"], r1 = h["익절1R"], s0 = h["무효화"];
@@ -784,7 +943,9 @@ function holdPlan(h) {
       else lines.push(["매도 ①", half > 0 ? `${num(r1)}원에서 ${half.toLocaleString()}주` : `${num(r1)}원에서 전량`, `+1R(손절폭만큼 상승)에서 절반 익절 (${amt(r1, half || q)}), 남은 물량 손절을 매수가로`]);
       if (half > 0) lines.push(["매도 ②", `나머지 ${(q - half).toLocaleString()}주`, `종가가 10일선${h["MA10"] ? ` (${num(h["MA10"])}원)` : ""} 아래로 내려오면 정리`]);
     }
-    plans["단기"] = { lines, note: "백테스트로 검증된 운영 규칙 · 3~20거래일" };
+    const sv0 = st.moved ? st.v : h["무효화"];
+    plans["단기"] = { lines, note: "백테스트로 검증된 운영 규칙 · 3~20거래일",
+      rc: r1 ? { stop: sv0, tgt: Math.max(r1, C), marks: [{ p: r1, t: "① +1R", k: "tgt" }] } : null };
   }
   const longPlan = (tag, t1, t1n, t2, t2n, maN, maV, stop, stopWhy, period) => {
     if (!t2 || !stop) return null;
@@ -795,7 +956,8 @@ function holdPlan(h) {
     if (t1 && third > 0) lines.push(["매도 ①", hit1 ? `지금 ${third.toLocaleString()}주` : `${num(t1)}원에서 ${third.toLocaleString()}주`, `${t1n}${hit1 ? " 도달" : ""}: 1/3 익절 (${amt(hit1 ? C : t1, third)}), 손절을 본전으로`]);
     if (third > 0) lines.push(["매도 ②", hit2 ? `지금 ${third.toLocaleString()}주` : `${num(t2)}원에서 ${third.toLocaleString()}주`, `${t2n}: 1/3 익절 (${amt(hit2 ? C : t2, third)})`]);
     lines.push(["나머지", `${(third > 0 ? q - 2 * third : q).toLocaleString()}주`, `종가가 ${maN}일선${maV ? ` (${num(maV)}원)` : ""} 아래로 내려오면 정리 · 최대 ${period}`]);
-    return { lines, note: `참고 규칙(백테스트 검증 중) · ${period}` };
+    return { lines, note: `참고 규칙(백테스트 검증 중) · ${period}`,
+      rc: { stop: st, tgt: t2, marks: [...(t1 ? [{ p: t1, t: "①", k: "tgt" }] : []), { p: t2, t: "②", k: "tgt" }] } };
   };
   plans["중기"] = longPlan("중기", h["1차저항"], "1차 저항", h["중기_목표"], "중기 목표", 20, h["MA20"], h["중기_손절"], (h["중기_근거"] || "").split(" · ")[1]?.replace("손절 ", "") || "구조 손절", "1~3개월");
   plans["장기"] = longPlan("장기", h["중기_목표"], "중기 목표", h["장기_목표"], "장기 목표(52주 고가)", 60, h["MA60"], h["장기_손절"], (h["장기_근거"] || "").split(" · ")[1]?.replace("손절 ", "") || "장기 손절", "6개월~1년");
@@ -808,6 +970,7 @@ function holdPlan(h) {
     [...tabs.children].forEach((b) => b.classList.toggle("on", b.dataset.n === n));
     const pl = plans[n]; body.replaceChildren();
     if (!pl) { body.append(el("small", "basis", `${n} 목표·손절을 계산할 수 없어 계획이 없습니다 (위 저항·지지 부족)`)); return; }
+    if (pl.rc) { const ch = rangeChart([{ label: n, ...pl.rc }], B, [{ p: B, t: "매수", k: "buy" }, { p: C, t: "현재", k: "cur" }]); if (ch) body.append(ch); }
     const tb = el("table", "plan-t");
     for (const [a, b2, d] of pl.lines) {
       const tr = el("tr"); tr.append(el("th", "down", a));
@@ -913,6 +1076,7 @@ function regimeBanner(day) {
         const c = el("div", `tf ${cls(v)}`); c.append(el("span", null, n)); c.append(el("b", null, v)); c.append(el("small", null, base)); tf.append(c);
       });
       d.append(tf);
+      { const ic = indexChart(r["차트"], r["최근흐름"]); if (ic) d.append(ic); }
       if (r["52주고점대비"] != null) d.append(el("div", "rg-big rr", `52주 고점 대비 ${r["52주고점대비"]}%`));
     }
     d.append(el("div", "rg-do", r["대응"]));
@@ -964,6 +1128,10 @@ function mergedCard(it, day) {
   }
   const pl = el("div", "rr pat"); pl.append(el("b", null, "패턴")); pl.append(pats);
   cd.insertBefore(pl, cd.children[1]);
+  { const c0 = it.primary.c, sr = day?.charts?.[c0["종목코드"]];
+    const cc = candleChart(sr, [{ p: c0["무효화"], t: "손절", k: "stop" }, { p: c0["진입참고"], t: "진입", k: "buy" },
+      { p: c0["1차저항"], t: "1차 저항", k: "tgt" }, { p: c0["2차저항"], t: "2차 저항", k: "tgt" }]);
+    if (cc) cd.insertBefore(cc, cd.children[2] || null); }
   const rg = regimeOf(day, it.primary.c["시장"]);
   if (rg) {
     // 시장(지수) 국면과 종목 자신의 흐름(업종·테마)을 나눠 보여 준다 — '하락장'은 종목이 아니라 지수 판정
@@ -984,6 +1152,7 @@ function mergedCard(it, day) {
     String(bt0.c["패턴상세"]).split(" / ").forEach((x) => d.append(el("div", "rr", x)));
     cd.insertBefore(d, cd.children[3] || null);
   }
+  { const cc = cd.querySelector(".chbox"), hz = cd.querySelector(".hz"); if (cc && hz) hz.before(cc); }   // 차트는 기간별 표 위에
   if (it.ents.some((e) => e.key === "shotwatch" || e.key === "shot" || e.key === "bottom") && !BUY().includes(it.primary.key))
     cd.insertBefore(el("div", "rr", "바닥 다짐 지켜보기 — 쌍바닥·역헤드앤숄더 넥라인 돌파나 슈팅 후 좁은 박스 다짐이 확인되면 '바닥 패턴 완성'으로 표시됩니다. 이 패턴은 아직 검증 중입니다."), cd.children[2]);
   return cd;
@@ -1400,6 +1569,11 @@ function renderHoldings(statsBox, append = false) {
       lvl(h["익절1R"] ? "1차 저항(참고)" : "익절 참고", h["1차저항"], [h["저항까지"] == null ? null : pct(h["저항까지"]), short(ex0["합의_목표_규칙"])].filter(Boolean).join(" · "));
       if (ex0["근접저항"]) k.append(lb), lb.after(el("small", "nearres", `바로 위 근접 저항 ${num(ex0["근접저항"])}원 (${pct(ex0["근접저항"] / h["종가"] - 1)}) — 3% 이내라 익절 참고에서는 건너뜀`));
       if (!lb.isConnected) k.append(lb);
+      { const st = holdStop(h);
+        const cc = candleChart(h["차트"], [{ p: st.v, t: st.moved ? "손절(올림)" : "손절", k: "stop" }, { p: h["매수가"], t: "매수", k: "buy" },
+          { p: h["1차저항"], t: "1차 저항", k: "tgt" }, { p: h["중기_목표"], t: "중기 목표", k: "tgt" },
+          ...(h["차트"]?.c?.length && Math.abs(h["종가"] / h["차트"].c.at(-1) - 1) > 0.002 ? [{ p: h["종가"], t: "현재", k: "cur" }] : [])]);
+        if (cc) k.append(cc); }
       { const tr = tfRow(h, h["종가"], { hold: true, rg: h["국면"] }); if (tr) k.append(tr); const f = flowLine(h); if (f) k.append(f); const fn = finLine(h); if (fn) k.append(fn); }
       if (h["국면"]) k.append(el("div", `rr regline ${h["국면"] === "하락장" ? "bad" : ""}`, `${h["시장"] || ""} ${h["국면"]} → ${h["익절방식"] || ""}${h["익절1R"] ? ` · +1R ${num(h["익절1R"])}원 절반 익절 → 10일선 이탈 정리` : ""}`));
       { const hp = holdPlan(h); if (hp) k.append(hp); }
@@ -2028,10 +2202,12 @@ function horizonTable(x, base, opt = {}) {
   box.append(head);
   const tb = el("table", "hz-t"); const hr = el("tr");
   [["기간", ""], ["추세", ""], ["목표", "n"], ["손절", "n"], ["손익비", "n"]].forEach(([h, c]) => hr.append(el("th", c || null, h))); tb.append(hr);
+  const rc = [];
   for (const [n, per] of [["단기", "3~20일"], ["중기", "1~3개월"], ["장기", "6개월~1년"]]) {
     const tg = x[`${n}_목표`], q = qty(x[`${n}_손절`]);
     let st = x[`${n}_손절`];
     if (opt.hold && HS?.moved) st = n === "단기" ? HS.v : Math.max(st || 0, HB);   // +1R 도달 후에는 어느 기간이든 본전 아래로 내리지 않음
+    rc.push({ label: n, stop: st, tgt: tg });
     const tr = el("tr", !opt.hold && fit[n] ? "rec" : null);
     const c0 = el("td"); c0.append(el("b", null, n)); c0.append(el("small", null, per + (q ? `\n${q.toLocaleString()}주` : ""))); tr.append(c0);
     tr.append(el("td", cls(x[`${n}추세`]), x[`${n}추세`] || "-"));
@@ -2039,6 +2215,11 @@ function horizonTable(x, base, opt = {}) {
     tr.append(el("td", `n ${opt.hold && st >= HB ? "up" : "down"}`, st ? `${num(st)}\n${pc(st)}${q ? "\n" + W(q * (st - PB)) : ""}` : "-"));
     tr.append(el("td", "n", opt.hold && HB && st >= HB ? "손실 없음" : x[`${n}_손익비`] != null ? `${x[`${n}_손익비`]}:1` : "-"));
     tb.append(tr);
+  }
+  { // 같은 가격 축에서 기간별 손절~목표 범위 (보유: 매수가 기준, 후보: 진입가 기준)
+    const refs = opt.hold ? [{ p: HB, t: "매수", k: "buy" }, { p: Number(x["종가"]), t: "현재", k: "cur" }] : [{ p: b, t: "진입", k: "buy" }, ...(x["종가"] && Math.abs(x["종가"] / b - 1) > 0.002 ? [{ p: Number(x["종가"]), t: "종가", k: "cur" }] : [])];
+    const ch = rangeChart(rc, opt.hold && HB ? HB : b, refs);
+    if (ch) box.append(ch);
   }
   box.append(tb);
   const why = ["단기", "중기", "장기"].filter((n) => x[`${n}_근거`]).map((n) => `${n}: ${x[`${n}_근거`]}`).join(" / ");
