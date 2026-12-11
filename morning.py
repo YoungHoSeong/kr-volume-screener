@@ -125,7 +125,11 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
                 row.update(L.horizon_levels(hist, {"진입참고": close, "종가": close, "1차저항": row.get("1차저항"),
                                                    "2차저항": lv.get("2차저항"), "2차근거": lv.get("2차근거"),
                                                    "무효화": float(ex.get("합의_손절") or lv["무효화"]) if (ex.get("합의_손절") or 0) < close else None,
-                                                   "스윙손절": lv["무효화"] if lv["무효화"] < close else None}))
+                                                   # 단기: +1R 을 넘긴 보유 종목은 규칙상 손절이 매수가(본전)·10일선으로 올라감
+                                                   "스윙손절": (max(buy, row["MA10"]) if row.get("익절1R") and close >= row["익절1R"] and max(buy, row["MA10"]) < close
+                                                               else lv["무효화"] if lv["무효화"] < close else None)}))
+                if row.get("익절1R") and close >= row["익절1R"] and row.get("단기_근거"):
+                    row["단기_근거"] = row["단기_근거"].replace("손절 진입가−ATR", "손절 매수가·10일선 중 높은 값(+1R 도달 후)")
             except Exception:  # noqa: BLE001
                 pass
             row.update({
