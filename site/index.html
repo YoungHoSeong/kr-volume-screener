@@ -1073,10 +1073,17 @@ function renderSeg() {
 }
 
 function latestRegime() {
-  // 아침 데이터에 국면이 없으면 가장 최근 스크리닝 날짜의 국면을 쓴다
+  // 국면은 아침 브리핑(results/morning)과 스크리너(results/날짜)에 따로 저장된다.
+  // 한쪽이 오래된 사본이어도 두 탭이 같게 보이도록: 단기 필드가 있는 쪽을 우선, 같으면 더 최근에 만든 쪽.
+  const ok = (r) => r && Object.keys(r).length;
+  const score = (r, t) => [Object.values(r)[0]?.["단기"] ? 1 : 0, Object.values(r)[0]?.["지속일"] ? 1 : 0, t || ""];
+  const cands = [];
   const mr = DATA.morning?.["국면"];
-  const latest = [...DATA.days].sort((a, b) => b.date.localeCompare(a.date)).find((x) => x.meta?.["국면"] && Object.keys(x.meta["국면"]).length);
-  return mr && Object.keys(mr).length && (!latest || Object.values(mr)[0]?.["지속일"] || !Object.values(latest.meta["국면"])[0]?.["지속일"]) ? mr : latest?.meta?.["국면"];
+  if (ok(mr)) cands.push({ r: mr, s: score(mr, DATA.morning["작성시각"]) });
+  const latest = [...DATA.days].sort((a, b) => b.date.localeCompare(a.date)).find((x) => ok(x.meta?.["국면"]));
+  if (latest) cands.push({ r: latest.meta["국면"], s: score(latest.meta["국면"], latest.meta["생성시각"]) });
+  cands.sort((a, b) => b.s[0] - a.s[0] || b.s[1] - a.s[1] || String(b.s[2]).localeCompare(String(a.s[2])));
+  return cands[0]?.r || null;
 }
 
 function render() {
