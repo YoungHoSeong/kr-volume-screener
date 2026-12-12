@@ -24,6 +24,31 @@ def log(m: str) -> None:
     print(m, file=sys.stderr, flush=True)
 
 
+class Guard:
+    """KRX가 과호출로 막히면(JSON 대신 안내 페이지) 계속 두드리지 않는다.
+    연속 실패 20번 → 10분 쉬고 다시, 쉰 뒤에도 연속 20번 실패면 받은 만큼 저장하고 중단(워크플로가 나중에 이어 받음)."""
+
+    def __init__(self):
+        self.streak, self.rested, self.total = 0, False, 0
+
+    def ok(self):
+        self.streak, self.rested = 0, False
+
+    def fail(self) -> bool:
+        """True면 중단"""
+        self.streak += 1
+        self.total += 1
+        if self.streak < 20:
+            return False
+        if self.rested:
+            log("  KRX 응답 거부가 계속됨 — 받은 만큼 저장하고 중단")
+            return True
+        log("  KRX 응답 거부 연속 20회 — 10분 쉬고 다시 시도")
+        time.sleep(600)
+        self.streak, self.rested = 0, True
+        return False
+
+
 def _code(s) -> pd.Series:
     return pd.Series(s).astype(str).str.zfill(6)
 
@@ -66,7 +91,9 @@ def main() -> None:
         raise SystemExit("DASHBOARD_PASSWORD 와 cache/ 폴더가 있어야 보관할 수 있습니다.")
     what = set(a.what.split(","))
     deadline = time.time() + a.budget_min * 60
-    md = S.MarketData(0.15)
+    md = S.MarketData(0.7)          # 시세 수집보다 호출이 많아 천천히 (과호출 차단 방지)
+    g = Guard()
+    stop = False
     end = min(a.end, pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y%m%d"))
     days = [x.strftime("%Y%m%d") for x in md.history(a.start, end, "005930").index]
     log(f"[추가 보관] {a.start}~{end} 거래일 {len(days)}")
@@ -80,7 +107,7 @@ def main() -> None:
             log(f"  {inv}: 보관 {len(have)}일 · 받을 {len(miss)}일")
             buf, cur = [], None
             for i, d in enumerate(miss):
-                if time.time() > deadline:
+                if time.time() > deadline or stop:
                     break
                 if cur and d[:6] != cur and buf:
                     C.save_flow(pd.concat(buf, ignore_index=True)); buf.clear()
@@ -88,8 +115,10 @@ def main() -> None:
                 for mkt in MKTS:
                     try:
                         sr = md.net_purchase(d, d, mkt, inv)["순매수거래대금"]
+                        g.ok()
                     except Exception:  # noqa: BLE001
                         fails += 1
+                        stop = stop or g.fail()
                         continue
                     x = sr.reset_index()
                     x.columns = ["종목코드", "순매수거래대금"]
@@ -100,27 +129,29 @@ def main() -> None:
                     log(f"    {inv} {i + 1}/{len(miss)}")
             if buf:
                 C.save_flow(pd.concat(buf, ignore_index=True))
-            if time.time() > deadline:
-                log("  시간 한도 도달 — 다음 실행에서 이어서 받음")
+            if time.time() > deadline or stop:
+                log("  시간 한도 도달 또는 KRX 거부 — 다음 실행에서 이어서 받음")
                 break
 
-    if "short" in what and time.time() <= deadline:
+    if "short" in what and time.time() <= deadline and not stop:
         cs = C.load_short(days)
         have = set(cs["날짜"].astype(str)) if not cs.empty else set()
         miss = [d for d in days if d not in have]
         log(f"  공매도: 보관 {len(have)}일 · 받을 {len(miss)}일")
         buf, cur = [], None
         for i, d in enumerate(miss):
-            if time.time() > deadline:
-                log("  시간 한도 도달 — 다음 실행에서 이어서 받음")
+            if time.time() > deadline or stop:
+                log("  시간 한도 도달 또는 KRX 거부 — 다음 실행에서 이어서 받음")
                 break
             if cur and d[:6] != cur and buf:
                 C.save_short(pd.concat(buf, ignore_index=True)); buf.clear()
             cur = d[:6]
             try:
                 x = short_day(md, d)
+                g.ok()
             except Exception:  # noqa: BLE001
                 fails += 1
+                stop = stop or g.fail()
                 continue
             if not x.empty:
                 buf.append(x)
@@ -134,7 +165,7 @@ def main() -> None:
     parts = [f"{inv} {cf.loc[cf['투자자'] == inv, '날짜'].nunique()}일" for inv in INVESTORS] if not cf.empty else []
     log(f"[추가 보관 완료] 거래일 {len(days)} · " + " · ".join(parts) +
         f" · 공매도 {cs['날짜'].nunique() if not cs.empty else 0}일 · 실패 {fails}건")
-    if fails > len(days):  # 대부분 실패면 재시도 루프가 다시 돌도록
+    if stop or fails > len(days):  # 막혔거나 대부분 실패 → 실패로 끝내 다시 돌릴 대상이 보이게
         raise SystemExit(1)
 
 
