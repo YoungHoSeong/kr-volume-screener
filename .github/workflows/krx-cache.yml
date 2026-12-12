@@ -5,6 +5,9 @@ name: krx-cache
 on:
   workflow_dispatch:
     inputs:
+      what:
+        description: "stocks(전 종목) | index(지수) | both"
+        default: "stocks"
       from_year:
         description: "시작 연도"
         default: "2018"
@@ -30,6 +33,7 @@ jobs:
 
   fill:
     needs: years
+    if: inputs.what != 'index'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -81,4 +85,45 @@ jobs:
           git add -A krx 2>/dev/null || true
           git diff --cached --quiet && { echo "변경 없음"; exit 0; }
           git commit -qm "krx cache ${{ matrix.year }}"
+          for i in 1 2 3; do git push origin HEAD:data-cache && break; git fetch origin data-cache && git rebase origin/data-cache; done
+
+  index:
+    needs: years
+    if: inputs.what != 'stocks'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Check out data-cache branch
+        run: |
+          git fetch origin data-cache
+          git worktree add cache origin/data-cache
+      - name: Fill index
+        shell: bash
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          TZ: Asia/Seoul
+        run: |
+          set -o pipefail
+          for i in 1 2 3 4; do
+            if python krx_index_fill.py --start ${{ inputs.from_year }}0101 --end ${{ inputs.to_year }}1231 2>&1 | sed '/로그인 ID/d'; then exit 0; fi
+            echo "재시도 $i"; sleep $((i*90))
+          done
+          exit 1
+      - name: Commit cache
+        if: always()
+        run: |
+          cd cache
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A krx 2>/dev/null || true
+          git diff --cached --quiet && { echo "변경 없음"; exit 0; }
+          git commit -qm "krx index cache"
           for i in 1 2 3; do git push origin HEAD:data-cache && break; git fetch origin data-cache && git rebase origin/data-cache; done

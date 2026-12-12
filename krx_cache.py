@@ -117,3 +117,32 @@ def save_names(names: dict) -> None:
     ROOT.mkdir(parents=True, exist_ok=True)
     (ROOT / "names.json.enc").write_text(json.dumps(vault.encrypt(json.dumps(cur, ensure_ascii=False).encode("utf-8"), _pw())),
                                          encoding="utf-8")
+
+
+# ── 지수 일별 (cache/krx/index/YYYY.enc) ─────────────────────────────────────
+# 앱 백엔드 MySQL `daily_index(trade_date, index_code, index_name, market, open, high, low, close, volume, value)`
+INDEX_COLS = ["날짜", "지수코드", "지수명", "시장", "시가", "고가", "저가", "종가", "거래량", "거래대금"]
+
+
+def load_index(years: list[str] | None = None) -> pd.DataFrame:
+    d = ROOT / "index"
+    files = sorted(d.glob("*.enc")) if years is None else [d / f"{y}.enc" for y in years]
+    parts = [x for x in (_read(f, INDEX_COLS) for f in files) if not x.empty]
+    if not parts:
+        return pd.DataFrame(columns=INDEX_COLS)
+    df = pd.concat(parts, ignore_index=True)
+    df["지수코드"] = df["지수코드"].astype(str)
+    return df
+
+
+def save_index(df: pd.DataFrame) -> None:
+    if df.empty:
+        return
+    df = df[INDEX_COLS].copy()
+    for y, g in df.groupby(df["날짜"].str[:4]):
+        old = _read(ROOT / "index" / f"{y}.enc", INDEX_COLS)
+        if not old.empty:
+            old["지수코드"] = old["지수코드"].astype(str)
+            g = pd.concat([old, g], ignore_index=True)
+        g = g.drop_duplicates(["날짜", "지수코드"], keep="last").sort_values(["날짜", "지수코드"])
+        _write(ROOT / "index" / f"{y}.enc", g)
