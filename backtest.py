@@ -48,10 +48,29 @@ def log(*a):
 # ─────────────────────────────────────────────────────────────
 # 데이터 수집
 # ─────────────────────────────────────────────────────────────
-def collect(md: S.MarketData, tdays: list[str], flow_days: list[str]):
-    snaps = []
+def collect(md: S.MarketData, tdays: list[str], flow_days: list[str], deadline: float | None = None):
+    """전 종목 일별 시세 + 외국인·기관 순매수. 보관해 둔 날짜(krx_cache)는 읽고, 없는 날짜만 KRX에서 받아 월 단위로 저장.
+    deadline(time.time() 기준)이 지나면 받기를 멈추고 그때까지 받은 것만 돌려준다(캐시 채우기용)."""
+    import krx_cache as C
     t0 = time.time()
-    for i, d in enumerate(tdays):
+    cached = C.load_price(tdays)
+    have = set(cached["날짜"].astype(str)) if not cached.empty else set()
+    miss = [d for d in tdays if d not in have]
+    log(f"  시세 캐시 {len(have)}일 · 새로 받을 {len(miss)}일")
+    snaps, buf, cur_m = [], [], None
+
+    def flush():
+        if buf:
+            C.save_price(pd.concat(buf, ignore_index=True))
+            buf.clear()
+
+    for i, d in enumerate(miss):
+        if deadline and time.time() > deadline:
+            log("  시간 한도 도달 — 시세 받기 중단")
+            break
+        if cur_m and d[:6] != cur_m:
+            flush()
+        cur_m = d[:6]
         for mkt in ("KOSPI", "KOSDAQ"):
             try:
                 df = md.snapshot(d, mkt).copy()
@@ -68,27 +87,62 @@ def collect(md: S.MarketData, tdays: list[str], flow_days: list[str]):
                     df["시가총액"] = np.nan
             df["시장"] = mkt
             df["날짜"] = d
-            snaps.append(df.reset_index().rename(columns={df.index.name or "index": "종목코드", "티커": "종목코드"}))
+            df = df.reset_index().rename(columns={df.index.name or "index": "종목코드", "티커": "종목코드"})
+            snaps.append(df)
+            buf.append(df)
         if i % 25 == 0:
-            log(f"  시세 {i + 1}/{len(tdays)} ({time.time() - t0:.0f}s)")
-    panel = pd.concat(snaps, ignore_index=True)
+            log(f"  시세 {i + 1}/{len(miss)} ({time.time() - t0:.0f}s)")
+    flush()
+    parts = ([cached] if not cached.empty else []) + snaps
+    panel = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=C.PRICE_COLS)
     if "종목코드" not in panel.columns:
         panel = panel.rename(columns={panel.columns[0]: "종목코드"})
+    panel["종목코드"] = panel["종목코드"].astype(str).str.zfill(6)
+    panel["날짜"] = panel["날짜"].astype(str)
 
-    flows = {}
+    cf = C.load_flow(flow_days)
+    longs = [cf] if not cf.empty else []
+    fbuf, cur_m = [], None
+
+    def fflush():
+        if fbuf:
+            C.save_flow(pd.concat(fbuf, ignore_index=True))
+            fbuf.clear()
+
     for inv in ("외국인", "기관합계"):
-        cols = {}
-        for i, d in enumerate(flow_days):
-            parts = []
+        have_f = set(cf.loc[cf["투자자"] == inv, "날짜"].astype(str)) if not cf.empty else set()
+        fmiss = [d for d in flow_days if d not in have_f]
+        log(f"  수급 {inv} 캐시 {len(have_f)}일 · 새로 받을 {len(fmiss)}일")
+        cur_m = None
+        for i, d in enumerate(fmiss):
+            if deadline and time.time() > deadline:
+                log("  시간 한도 도달 — 수급 받기 중단")
+                break
+            if cur_m and d[:6] != cur_m:
+                fflush()
+            cur_m = d[:6]
             for mkt in ("KOSPI", "KOSDAQ"):
                 try:
-                    parts.append(md.net_purchase(d, d, mkt, inv)["순매수거래대금"])
+                    sr = md.net_purchase(d, d, mkt, inv)["순매수거래대금"]
                 except Exception as e:  # noqa: BLE001
                     log(f"  수급 실패 {d} {mkt} {inv}: {e!r}")
-            cols[d] = pd.concat(parts) if parts else pd.Series(dtype="float64")
+                    continue
+                x = sr.rename("순매수거래대금").reset_index()
+                x.columns = ["종목코드", "순매수거래대금"]
+                x["날짜"], x["시장"], x["투자자"] = d, mkt, inv
+                longs.append(x)
+                fbuf.append(x)
             if i % 50 == 0:
-                log(f"  수급 {inv} {i + 1}/{len(flow_days)} ({time.time() - t0:.0f}s)")
-        flows[inv] = pd.DataFrame(cols)   # 종목 x 날짜
+                log(f"  수급 {inv} {i + 1}/{len(fmiss)} ({time.time() - t0:.0f}s)")
+        fflush()
+    lf = pd.concat(longs, ignore_index=True) if longs else pd.DataFrame(columns=C.FLOW_COLS)
+    lf["종목코드"] = lf["종목코드"].astype(str).str.zfill(6)
+    lf["날짜"] = lf["날짜"].astype(str)
+    flows = {}
+    for inv in ("외국인", "기관합계"):
+        g = lf[lf["투자자"] == inv]
+        flows[inv] = (g.pivot_table(index="종목코드", columns="날짜", values="순매수거래대금", aggfunc="sum")
+                      if not g.empty else pd.DataFrame())   # 종목 x 날짜
     return panel, flows
 
 
@@ -1142,11 +1196,16 @@ def group_study(res: pd.DataFrame) -> dict:
     return out
 
 
-def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> dict:
+def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, start_eval: str | None = None) -> dict:
     base = datetime.strptime(end, "%Y%m%d").date()
+    if start_eval:                                  # 평가 시작일을 날짜로 지정 (여러 해 검증용)
+        sd = datetime.strptime(start_eval, "%Y%m%d").date()
+        days = max(1, int((base - sd).days * 245 / 365) + 5)
     start = (base - timedelta(days=int((days + 300) * 1.5))).strftime("%Y%m%d")
     ref = md.history(start, end, "005930")
     all_days = [x.strftime("%Y%m%d") for x in ref.index]
+    if start_eval:
+        days = len([x for x in all_days if x >= start_eval])
     need = days + 280                               # 지표 워밍업: 240일선·52주 신고가(고수 조건) + 여유
     tdays = all_days[-need:]
     test_days = tdays[-days:]
@@ -1154,12 +1213,16 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
     log(f"[1] 거래일 {len(tdays)} (평가 {test_days[0]}~{test_days[-1]})")
 
     panel, flows = collect(md, tdays, flow_days)
-    names = {}
+    import krx_cache as C
+    names = C.load_names()
     for t in panel["종목코드"].unique():
+        if names.get(t):
+            continue
         try:
             names[t] = md.name(t)
         except Exception:  # noqa: BLE001
             names[t] = ""
+    C.save_names(names)
     log(f"[2] 시세 {len(panel):,}행 · 종목 {panel['종목코드'].nunique():,}")
 
     hist = adjusted_histories(panel)
@@ -1312,6 +1375,17 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config) -> 
         pi = test_days.index(peak) if peak in test_days else len(test_days) // 2
         windows = {f"하락 전 6개월 (~{peak[4:6]}/{peak[6:]} 고점)": test_days[max(0, pi - PORTFOLIO_DAYS + 1):pi + 1],
                    f"고점 이후 ({peak[4:6]}/{peak[6:]}~)": test_days[pi + 1:]}
+        # 여러 해를 돌릴 때: 시장 구간별로도 나눠 본다 (평가 기간과 겹치는 구간만)
+        for wname, a0, b0 in (("코로나 급락·반등 (2020.02~2020.12)", "20200201", "20201231"),
+                              ("2021 고점권 (2021.01~2021.12)", "20210101", "20211231"),
+                              ("2022 하락장 (2022.01~2022.12)", "20220101", "20221231"),
+                              ("2023~24 테마·박스권 (2023.01~2024.12)", "20230101", "20241231"),
+                              ("2025~26 상승장 (2025.01~코스피 고점)", "20250101", peak)):
+            wd = [d for d in test_days if a0 <= d <= b0]
+            if len(wd) >= 40:
+                windows[wname] = wd
+        if len(test_days) > 400:
+            windows[f"전체 ({test_days[0][:4]}.{test_days[0][4:6]}~)"] = test_days
         summary["코스피_고점"] = {"날짜": peak, "종가": round(float(kc.max()), 2)}
         rk = market_regime(idx["KOSPI"])
         summary["코스피_국면분포"] = {w: pd.Series([rk.get(d) for d in wd]).value_counts().to_dict() for w, wd in windows.items()}
@@ -1394,6 +1468,7 @@ def main():
     ap.add_argument("--end", help="평가 마지막 신호일 YYYYMMDD (기본: 최근 영업일)")
     ap.add_argument("--reanalyze", action="store_true", help="저장된 신호로 조건 검증만 재계산")
     ap.add_argument("--days", type=int, default=250)
+    ap.add_argument("--start", help="평가 시작일 YYYYMMDD (주면 --days 대신 사용, 예: 20190603)")
     ap.add_argument("--out", default="results/backtest")
     a = ap.parse_args()
     if a.reanalyze:
@@ -1407,7 +1482,7 @@ def main():
     # 장 마감(15:30) 전이면 오늘은 아직 확정 데이터가 아니므로 전 영업일까지
     ref_day = now if now.hour * 60 + now.minute >= 15 * 60 + 40 else now - timedelta(days=1)
     end = a.end or md.nearest_business_day(ref_day.strftime("%Y%m%d"))
-    run(end, a.days, Path(a.out), md, cfg)
+    run(end, a.days, Path(a.out), md, cfg, start_eval=a.start)
 
 
 if __name__ == "__main__":

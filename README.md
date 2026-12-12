@@ -418,3 +418,10 @@ DASHBOARD_PASSWORD=... python vault.py unpack results.enc results   # 로컬에�
 - 색은 의미 있는 곳에만: 실적 줄은 '주의'만 빨강, 종목 흐름 줄은 기본색.
 - 글자: 차트 밖 텍스트는 12px 미만을 쓰지 않음.
 
+### KRX 원데이터 보관소 (krx_cache.py · krx_fill.py · data-cache 브랜치)
+- 백테스트가 받은 전 종목 일별 시세(시가·고가·저가·종가·거래량·거래대금·등락률·시가총액)와 외국인·기관 순매수를 월 단위로 보관. 다음 실행부터는 빠진 날짜만 받는다.
+- 형식: `cache/krx/price/YYYYMM.enc`, `cache/krx/flow/YYYYMM.enc`, `cache/krx/names.json.enc` — gzip CSV를 vault(AES-256-GCM)로 암호화. 저장소가 공개라 평문으로 두지 않는다.
+- 구조는 "날짜 × 종목코드" 한 줄: 앱 백엔드의 MySQL `daily_price(trade_date, stock_code, market, open, high, low, close, volume, value, change_rate, market_cap)`, `daily_flow(trade_date, stock_code, market, investor, net_value)`로 그대로 옮긴다.
+- 채우기: 워크플로 `krx-cache`(연도 범위 입력, 한 해씩 차례로, 작업당 320분 한도, 다시 돌리면 이어서 받음).
+- 여러 해 검증: `backtest` 워크플로 `start` 입력(예: 20190603). 결과는 구간별(코로나 급락·반등, 2021 고점권, 2022 하락장, 2023~24, 2025~26 상승장, 고점 이후, 전체)로도 나눠 본다.
+

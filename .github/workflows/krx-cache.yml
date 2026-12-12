@@ -1,0 +1,79 @@
+name: krx-cache
+
+# KRX 일별 원데이터(전 종목 시세·외국인/기관 순매수)를 data-cache 브랜치에 암호화해 보관한다.
+# 해마다 한 작업씩 차례로(동시에 하나만) 받고, 작업마다 받은 만큼 커밋한다. 다시 돌리면 빠진 날짜만 받는다.
+on:
+  workflow_dispatch:
+    inputs:
+      from_year:
+        description: "시작 연도"
+        default: "2018"
+      to_year:
+        description: "끝 연도"
+        default: "2026"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: krx-cache
+  cancel-in-progress: false
+
+jobs:
+  years:
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.y.outputs.list }}
+    steps:
+      - id: y
+        run: python3 -c "import json;a,b=int('${{ inputs.from_year }}'),int('${{ inputs.to_year }}');print('list='+json.dumps([str(x) for x in range(a,b+1)]))" >> "$GITHUB_OUTPUT"
+
+  fill:
+    needs: years
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      max-parallel: 1            # KRX 과호출을 피하려고 한 해씩 차례로
+      fail-fast: false
+      matrix:
+        year: ${{ fromJson(needs.years.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Check out data-cache branch
+        run: |
+          git fetch origin data-cache || true
+          if git rev-parse --verify origin/data-cache >/dev/null 2>&1; then
+            git worktree add cache origin/data-cache
+          else
+            git worktree add --detach cache && (cd cache && git checkout --orphan data-cache && git rm -rf . >/dev/null 2>&1 || true)
+          fi
+
+      - name: Fill ${{ matrix.year }}
+        shell: bash
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          TZ: Asia/Seoul
+        run: |
+          set -o pipefail
+          python krx_fill.py --start ${{ matrix.year }}0101 --end ${{ matrix.year }}1231 --budget-min 320 2>&1 | sed '/로그인 ID/d'
+
+      - name: Commit cache
+        if: always()
+        run: |
+          cd cache
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A krx 2>/dev/null || true
+          git diff --cached --quiet && { echo "변경 없음"; exit 0; }
+          git commit -qm "krx cache ${{ matrix.year }}"
+          for i in 1 2 3; do git push origin HEAD:data-cache && break; git fetch origin data-cache && git rebase origin/data-cache; done
