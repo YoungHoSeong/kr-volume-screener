@@ -25,6 +25,9 @@
   +1R 도달 → 손절을 본전으로, +2R 도달 → 절반 익절, 나머지는 종가가 추세선(10/20일선) 아래면 다음날 시가 청산
   10거래일 뒤에도 진입가 아래면 정리, 최대 보유 40거래일. 왕복 비용 0.3%.
 
+목표 먼저 도달 확률(몬테카를로): 직전 60일 수익률로 경로를 만들어 '손절 전에 +2R에 닿을 확률'을 예측하고,
+  예측 구간별 실제 적중률·브라이어 점수로 믿을 만한지 검사한다 (추세 포함 / 추세 제거 두 방식).
+
 출력: results/lab/summary.json (기법·변형별 거래수, 승률, 평균이익/손실, 손익비, 기대값(%·R), PF, 구간별·연도별,
       워크포워드(앞 12개월로 변형 선택 → 다음 3개월 검증) 결과)과 trades.csv.gz
 사용: python strategy_lab.py [--start 20190603] [--end 20261231] [--out results/lab]
@@ -302,6 +305,7 @@ def simulate(mask: pd.DataFrame, F: dict, W: dict, start: str, end: str, *, max_
         if stop >= e:
             stop = e * (1 - max_loss)
         R = e - stop
+        stop0 = stop
         half_done, be, px_half, k = False, False, 0.0, i + 1
         exit_px, why = None, ""
         while k < min(T, i + 1 + hold):
@@ -333,7 +337,7 @@ def simulate(mask: pd.DataFrame, F: dict, W: dict, start: str, end: str, *, max_
             continue
         gross = (0.5 * px_half + 0.5 * exit_px) / e - 1 if half_done else exit_px / e - 1
         net = gross - COST
-        out.append((idx[i], mask.columns[j], e, stop, net, net / (R / e), k - i, why))
+        out.append((idx[i], mask.columns[j], e, stop0, net, net / (R / e), k - i, why))
         busy[j] = k
     return pd.DataFrame(out, columns=["신호일", "종목코드", "진입가", "손절가", "수익률", "R", "보유일", "청산"])
 
@@ -389,6 +393,68 @@ def walk_forward(trades: dict[str, pd.DataFrame], start: str, end: str, train_m=
     return {"표본밖": metrics(t), "구간별": by_window(t) if len(t) else {}, "선택기록": picks}
 
 
+def mc_calibration(trades: pd.DataFrame, F: dict, W: dict, n_paths=2000, look=60, hold=20, max_n=20000, seed=11) -> dict:
+    """'목표 먼저 도달 확률' 몬테카를로(영상 속 데이 트레이더 스킬 방식) 검증.
+    신호마다 직전 60일 일간 수익률을 복원추출해 20일 경로 n_paths개를 만들고, 손절(초기) 전에 목표(진입+2R)에 닿는 비율 = 예측 확률.
+    실제 결과는 다음날부터 20일 동안 고가·저가로 판정(같은 날 둘 다 닿으면 손절로 봄 — 보수적).
+    두 방식: '추세 포함'(최근 60일 평균 상승을 그대로 연장) / '추세 제거'(평균을 0으로 맞춤).
+    예측 구간별로 실제 적중률을 비교해 확률이 믿을 만한지(보정) 본다."""
+    rng = np.random.default_rng(seed)
+    t = trades.drop_duplicates(["신호일", "종목코드"])
+    if len(t) > max_n:
+        t = t.sample(max_n, random_state=seed)
+    idx = F["c"].index
+    cols = {c: k for k, c in enumerate(F["c"].columns)}
+    cl, hi, lo = F["c"].to_numpy(float), F["h"].to_numpy(float), F["l"].to_numpy(float)
+    rec = []
+    for d, code, e, stop in zip(t["신호일"], t["종목코드"], t["진입가"], t["손절가"]):
+        j = cols.get(code)
+        i = idx.get_loc(d)
+        if j is None or i < look + 1 or i + 1 + hold >= len(idx):
+            continue
+        R = e - stop
+        if not (R > 0):
+            continue
+        tgt = e + 2 * R
+        r = np.diff(np.log(cl[i - look:i + 1, j]))
+        r = r[np.isfinite(r)]
+        if len(r) < look * 0.8:
+            continue
+        hh, ll = hi[i + 1:i + 1 + hold, j], lo[i + 1:i + 1 + hold, j]
+        up = np.where(hh >= tgt)[0]
+        dn = np.where(ll <= stop)[0]
+        u, dd = (up[0] if len(up) else 10 ** 9), (dn[0] if len(dn) else 10 ** 9)
+        actual = 1 if u < dd else 0 if dd <= u and dd < 10 ** 9 else np.nan   # 20일 안에 둘 다 안 닿으면 제외
+        out = {"actual": actual}
+        for nm, rr in (("추세포함", r), ("추세제거", r - r.mean())):
+            sim = rng.choice(rr, size=(n_paths, hold), replace=True)
+            path = e * np.exp(np.cumsum(sim, axis=1))
+            ut = np.where((path >= tgt).any(1), (path >= tgt).argmax(1), 10 ** 9)
+            dt = np.where((path <= stop).any(1), (path <= stop).argmax(1), 10 ** 9)
+            hit = (ut < dt).sum()
+            decided = ((ut < 10 ** 9) | (dt < 10 ** 9)).sum()
+            out[nm] = hit / decided if decided else np.nan
+        rec.append(out)
+    df = pd.DataFrame(rec).dropna(subset=["actual"])
+    res = {"표본": int(len(df)), "실제 목표먼저 비율": round(float(df["actual"].mean()), 3) if len(df) else None}
+    bins = [0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 1.01]
+    for nm in ("추세포함", "추세제거"):
+        x = df.dropna(subset=[nm])
+        if x.empty:
+            continue
+        g = x.groupby(pd.cut(x[nm], bins, right=False), observed=True)
+        res[nm] = {
+            "구간별": [{"예측": str(k), "건수": int(len(v)), "예측평균": round(float(v[nm].mean()), 3),
+                      "실제": round(float(v["actual"].mean()), 3)} for k, v in g if len(v) >= 20],
+            "브라이어점수": round(float(((x[nm] - x["actual"]) ** 2).mean()), 4),   # 낮을수록 좋음
+            "60%이상": {"건수": int((x[nm] >= 0.6).sum()),
+                       "실제": round(float(x.loc[x[nm] >= 0.6, "actual"].mean()), 3) if (x[nm] >= 0.6).any() else None},
+        }
+    base = df["actual"].mean() if len(df) else np.nan
+    res["기준(항상 평균 비율로 예측)브라이어"] = round(float(((base - df["actual"]) ** 2).mean()), 4) if len(df) else None
+    return res
+
+
 def verdict(m: dict, base: dict) -> str:
     if m.get("거래수", 0) < 30:
         return "보류(표본 부족)"
@@ -430,8 +496,11 @@ def main():
     for name in res:
         res[name]["판정"] = verdict(res[name]["워크포워드"]["표본밖"], base)
     log(f"[수정주가 대조] {json.dumps({k: v for k, v in W['수정검사'].items() if k != '설명'}, ensure_ascii=False)}")
+    tall = pd.concat([t for t in all_trades if len(t)], ignore_index=True)
+    mc = mc_calibration(tall, F, W)
+    log(f"[확률 대조] {json.dumps(mc, ensure_ascii=False)}")
     summary = {
-        "기간": [a.start, a.end], "비용": COST, "수정주가대조": W["수정검사"],
+        "기간": [a.start, a.end], "비용": COST, "수정주가대조": W["수정검사"], "목표먼저확률_대조": mc,
         "설명": {
             "기대값": "거래 한 번당 평균 수익률(비용 차감). 승률 × 평균이익 − 패률 × 평균손실과 같다",
             "기대값R": "처음 위험(진입가−손절가) 대비 평균 손익. +0.3R이면 1을 걸어 평균 0.3을 번다는 뜻",
