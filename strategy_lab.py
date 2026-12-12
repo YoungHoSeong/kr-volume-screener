@@ -16,6 +16,9 @@
   수급동반     : 외국인과 연기금(없으면 기관합계)이 3일 연속 동시 순매수, 5일 합이 시총의 0.3% 이상, 20일선 위
   숏커버링     : 공매도 잔고 비중 상위 20% 종목이 잔고 감소 중에 20일 고점 돌파 (공매도 데이터가 있을 때)
   공시호재     : 자사주 매입·공급계약·무상증자 공시 다음날, 20일선 위 (공시 데이터가 있을 때)
+  연기금·투신·사모매집 : 20일 누적 순매수가 시총 0.5% 이상·20일 중 12일 이상 순매수, 횡보 중 20일 고점 돌파 (국내 수급 연구 반영)
+  개인역지표   : 개인 5일 연속 순매도를 외국인+기관(연기금)이 받아 가는 중 10일 고점 돌파
+  ※ 숏커버링은 공매도 전면 금지 기간(2023-11-06 ~ 2025-03-30)을 뺀다
 
 청산(모든 기법 공통, 우리 단기 운영 규칙과 같은 뼈대):
   손절 = max(진입가 × (1 − 최대손실), min(직전 10일 저가, 진입가 − 2×ATR20))   (오닐의 7~8% 손절 상한)
@@ -176,6 +179,7 @@ def signals(F: dict, W: dict) -> dict[str, dict[str, pd.DataFrame]]:
     for k in (1.5, 2.0):
         add("와인스타인", f"30주선돌파·거래량{k}배", cross & slope_up & (v >= F["v50"] * k))
     side = (F["hi60"] - F["lo60"]) / F["hi60"] <= 0.25
+    inst = W.get("수급_연기금", W.get("수급_기관합계"))
     if "수급_외국인" in W and "수급_기관합계" in W:
         smart = (W["수급_외국인"] + W["수급_기관합계"]).rolling(40, min_periods=30).sum()
         for k in (0.0, 0.005):
@@ -186,7 +190,6 @@ def signals(F: dict, W: dict) -> dict[str, dict[str, pd.DataFrame]]:
     for k in (1.3, 1.8):
         add("다바스", f"박스돌파·거래량{k}배", lastnew.shift(1).fillna(False) & (c > box_top) & (F["h"].shift(1) < box_top) &
             (v >= F["v50"] * k))
-    inst = W.get("수급_연기금", W.get("수급_기관합계"))
     if inst is not None and "수급_외국인" in W:
         both = (W["수급_외국인"] > 0) & (inst > 0)
         run3 = both & both.shift(1) & both.shift(2)
@@ -194,8 +197,24 @@ def signals(F: dict, W: dict) -> dict[str, dict[str, pd.DataFrame]]:
         nm = "연기금" if "수급_연기금" in W else "기관"
         for k in (0.002, 0.004):
             add("수급동반", f"외국인+{nm}·5일합{k:.1%}", run3 & (s5 >= W["시가총액"] * k) & (c > F["ma20"]))
+    for inv in ("연기금", "투신", "사모"):
+        if f"수급_{inv}" in W:
+            x = W[f"수급_{inv}"]
+            s20 = x.rolling(20, min_periods=15).sum()
+            # 조용한 매집: 20일 누적 순매수가 시총의 0.5% 이상, 20일 중 12일 이상 순매수, 주가는 60일 폭 25% 안 → 20일 고점 돌파
+            add(f"{inv}매집", "20일누적·횡보돌파",
+                (s20 >= W["시가총액"] * 0.005) & ((x > 0).rolling(20).sum() >= 12) & side & (c > F["hi20"]))
+    if "수급_개인" in W and inst is not None:
+        # 개인 역지표: 개인이 5일 연속 순매도하는 동안 기관(연기금)·외국인이 받아 가고 20일선 위
+        ind = W["수급_개인"]
+        sell5 = (ind < 0).rolling(5).sum() == 5
+        take = (W["수급_외국인"] + inst).rolling(5).sum() > 0
+        add("개인역지표", "개인5일순매도·외국인+기관흡수", sell5 & take & (c > F["ma20"]) & (c > F["hi10"]))
     if "공매도잔고금액" in W:
         ratio = W["공매도잔고금액"].ffill(limit=5) / W["시가총액"]
+        # 2023-11-06 ~ 2025-03-30 공매도 전면 금지 기간은 잔고가 줄기만 해 신호가 왜곡되므로 제외
+        ban = (ratio.index >= "20231106") & (ratio.index <= "20250330")
+        ratio.loc[ban] = np.nan
         top = ratio.rank(axis=1, pct=True) >= 0.8
         down = ratio < ratio.shift(10)
         for k in (20, 60):
