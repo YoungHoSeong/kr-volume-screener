@@ -1,0 +1,394 @@
+"""전문가 매매 기법 검증실 (strategy lab)
+
+보관해 둔 KRX 원데이터(cache/krx, cache/dart)만으로 돌아간다. KRX에는 접속하지 않는다.
+알려진 전문가 기법을 '오늘 종가에 판단 → 다음날 시가 매수' 규칙으로 바꾸고, 같은 청산 규칙으로 거래를 재현해
+기대값(승률 × 평균이익 − 패률 × 평균손실)을 잰다. 같은 청산 규칙을 무작위 진입에 적용한 결과(기준선)와 비교해야
+'그 기법의 진입'이 정말 우위가 있는지 알 수 있다.
+
+기법 (일봉으로 옮길 수 있는 핵심만, 원저자의 모든 조건을 재현하지는 못함):
+  52주신고가   : 52주 최고가 돌파 + 거래량 증가 (모멘텀; 52-week high 효과)
+  미너비니     : 추세 템플릿(종가>50>150>200일선, 200일선 상승, 52주 저점 대비 +30%, 고점 대비 −25% 이내, 상대강도 상위 30%)
+                 + 변동성 수축(VCP: 최근 10일 폭이 50일 폭의 절반 이하, 거래량 마름) 후 10일 고점 돌파
+  오닐         : 추세 템플릿 + 7주 이상 베이스(깊이 ≤ 33%) 상단 돌파 + 거래량 50일 평균의 1.5배 이상
+  와인스타인   : 2단계 진입 — 30주(150일)선 위로 돌파, 150일선 기울기 상승 전환, 거래량 2배
+  와이코프     : 횡보(60일 폭 ≤ 25%) 동안 외국인+기관 누적 순매수 증가 → 60일 고점 돌파 (매집 후 상승 신호)
+  다바스       : 52주 신고가 뒤 3일 이상 새 고점 없이 만든 박스의 상단 돌파
+  수급동반     : 외국인과 연기금(없으면 기관합계)이 3일 연속 동시 순매수, 5일 합이 시총의 0.3% 이상, 20일선 위
+  숏커버링     : 공매도 잔고 비중 상위 20% 종목이 잔고 감소 중에 20일 고점 돌파 (공매도 데이터가 있을 때)
+  공시호재     : 자사주 매입·공급계약·무상증자 공시 다음날, 20일선 위 (공시 데이터가 있을 때)
+
+청산(모든 기법 공통, 우리 단기 운영 규칙과 같은 뼈대):
+  손절 = max(진입가 × (1 − 최대손실), min(직전 10일 저가, 진입가 − 2×ATR20))   (오닐의 7~8% 손절 상한)
+  +1R 도달 → 손절을 본전으로, +2R 도달 → 절반 익절, 나머지는 종가가 추세선(10/20일선) 아래면 다음날 시가 청산
+  10거래일 뒤에도 진입가 아래면 정리, 최대 보유 40거래일. 왕복 비용 0.3%.
+
+출력: results/lab/summary.json (기법·변형별 거래수, 승률, 평균이익/손실, 손익비, 기대값(%·R), PF, 구간별·연도별,
+      워크포워드(앞 12개월로 변형 선택 → 다음 3개월 검증) 결과)과 trades.csv.gz
+사용: python strategy_lab.py [--start 20190603] [--end 20261231] [--out results/lab]
+"""
+from __future__ import annotations
+
+import argparse
+import warnings
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+import krx_cache as C
+
+warnings.filterwarnings("ignore")
+COST = 0.003
+MIN_VALUE = 3_000_000_000
+WINDOWS = [
+    ("코로나 급락·반등", "20200201", "20201231"),
+    ("2021 고점권", "20210101", "20211231"),
+    ("2022 하락장", "20220101", "20221231"),
+    ("2023~24 테마·박스권", "20230101", "20241231"),
+    ("2025~26 상승장", "20250101", "20261231"),
+]
+
+
+def log(*a):
+    print(*a, file=sys.stderr, flush=True)
+
+
+# ── 데이터 ────────────────────────────────────────────────────────────────────
+def _all(kind: str, cols: list[str]) -> pd.DataFrame:
+    files = sorted((C.ROOT / kind).glob("*.enc"))
+    parts = [x for x in (C._read(f, cols) for f in files) if not x.empty]
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=cols)
+
+
+def is_common(code: str, name: str) -> bool:
+    if not code.endswith("0"):
+        return False                                   # 우선주(끝자리 5,7,9 등)
+    bad = ("스팩", "리츠", "ETN", "ETF", "인프라", "선박", "기업인수목적")
+    return not any(b in (name or "") for b in bad)
+
+
+def load(start: str, end: str) -> dict:
+    """넓은 표(날짜 × 종목)로 수정 시세·수급·공매도를 만든다. 지표 계산을 위해 start 1년 전부터 읽는다."""
+    pre = (pd.Timestamp(start) - pd.Timedelta(days=400)).strftime("%Y%m%d")
+    px = _all("price", C.PRICE_COLS)
+    px["날짜"] = px["날짜"].astype(str)
+    px["종목코드"] = px["종목코드"].astype(str).str.zfill(6)
+    px = px[(px["날짜"] >= pre) & (px["날짜"] <= end)]
+    names = C.load_names()
+    px = px[[is_common(c, names.get(c, "")) for c in px["종목코드"]]]
+    f = C.adjust_factors(px)
+    px = px.merge(f, on=["날짜", "종목코드"], how="left")
+    for c in ("시가", "고가", "저가", "종가"):
+        px[c] = px[c].astype(float) * px["수정비율"].fillna(1.0)
+    px.loc[px["거래량"] <= 0, ["시가", "고가", "저가"]] = np.nan          # 거래정지일
+    W = {c: px.pivot(index="날짜", columns="종목코드", values=c).sort_index()
+         for c in ("시가", "고가", "저가", "종가", "거래량", "거래대금", "시가총액")}
+    W["거래량"] = W["거래량"].fillna(0)
+    W["거래대금"] = W["거래대금"].fillna(0)
+    fl = _all("flow", C.FLOW_COLS)
+    if not fl.empty:
+        fl["날짜"] = fl["날짜"].astype(str)
+        fl["종목코드"] = fl["종목코드"].astype(str).str.zfill(6)
+        fl = fl[(fl["날짜"] >= pre) & (fl["날짜"] <= end)]
+        for inv in fl["투자자"].unique():
+            W["수급_" + inv] = (fl[fl["투자자"] == inv].pivot_table(index="날짜", columns="종목코드", values="순매수거래대금",
+                                                                    aggfunc="last").reindex_like(W["종가"]).fillna(0))
+    sh = _all("short", C.SHORT_COLS)
+    if not sh.empty:
+        sh["날짜"] = sh["날짜"].astype(str)
+        sh["종목코드"] = sh["종목코드"].astype(str).str.zfill(6)
+        W["공매도잔고금액"] = (sh.pivot_table(index="날짜", columns="종목코드", values="공매도잔고금액", aggfunc="last")
+                         .reindex_like(W["종가"]))
+    ev = _all_dart(pre, end)
+    W["공시"] = ev
+    W["names"] = names
+    log(f"[데이터] {W['종가'].index[0]}~{W['종가'].index[-1]} · {W['종가'].shape[1]}종목 · "
+        f"수급 {[k[3:] for k in W if k.startswith('수급_')]} · 공매도 {'있음' if '공매도잔고금액' in W else '없음'} · "
+        f"공시 {len(ev)}건")
+    return W
+
+
+def _all_dart(pre: str, end: str) -> pd.DataFrame:
+    cols = ["접수일", "종목코드", "회사명", "시장", "보고서명", "접수번호", "분류", "성격", "정정"]
+    files = sorted((C.ROOT.parent / "dart").glob("*.enc"))
+    parts = [x for x in (C._read(f, cols) for f in files) if not x.empty]
+    if not parts:
+        return pd.DataFrame(columns=cols)
+    ev = pd.concat(parts, ignore_index=True)
+    ev["접수일"] = ev["접수일"].astype(str)
+    ev["종목코드"] = ev["종목코드"].astype(str).str.zfill(6)
+    return ev[(ev["접수일"] >= pre) & (ev["접수일"] <= end)]
+
+
+# ── 지표 ──────────────────────────────────────────────────────────────────────
+def features(W: dict) -> dict:
+    c, h, l, v, val = W["종가"], W["고가"], W["저가"], W["거래량"], W["거래대금"]
+    c = c.ffill()
+    F = {"c": c, "h": h.fillna(c), "l": l.fillna(c), "v": v, "val": val}
+    for n in (10, 20, 50, 150, 200):
+        F[f"ma{n}"] = c.rolling(n, min_periods=int(n * 0.8)).mean()
+    F["v50"] = v.rolling(50, min_periods=40).mean()
+    F["v10"] = v.rolling(10, min_periods=8).mean()
+    F["hi250"] = F["h"].rolling(250, min_periods=200).max().shift(1)          # 어제까지 52주 최고
+    F["lo250"] = F["l"].rolling(250, min_periods=200).min()
+    F["hi10"] = F["h"].rolling(10).max().shift(1)
+    F["hi20"] = F["h"].rolling(20).max().shift(1)
+    F["hi60"] = F["h"].rolling(60).max().shift(1)
+    F["lo60"] = F["l"].rolling(60).min().shift(1)
+    F["lo10"] = F["l"].rolling(10).min()
+    tr = pd.concat([F["h"] - F["l"], (F["h"] - c.shift()).abs(), (F["l"] - c.shift()).abs()]).groupby(level=0).max()
+    tr = tr.reindex(c.index)
+    F["atr"] = tr.rolling(20, min_periods=15).mean()
+    rng10 = F["h"].rolling(10).max() - F["l"].rolling(10).min()
+    rng50 = F["h"].rolling(50).max() - F["l"].rolling(50).min()
+    F["contract"] = rng10 / rng50
+    ret250 = c / c.shift(250) - 1
+    F["rs"] = ret250.rank(axis=1, pct=True)                                    # 상대강도 백분위
+    F["liquid"] = val.rolling(20, min_periods=15).mean() >= MIN_VALUE
+    F["trend"] = ((c > F["ma50"]) & (F["ma50"] > F["ma150"]) & (F["ma150"] > F["ma200"]) &
+                  (F["ma200"] > F["ma200"].shift(20)) & (c >= F["lo250"] * 1.3) & (c >= F["hi250"] * 0.75) &
+                  (F["rs"] >= 0.7))
+    return F
+
+
+# ── 진입 신호 (변형별) ────────────────────────────────────────────────────────
+def signals(F: dict, W: dict) -> dict[str, dict[str, pd.DataFrame]]:
+    c, v, liq = F["c"], F["v"], F["liquid"]
+    S: dict[str, dict[str, pd.DataFrame]] = {}
+
+    def add(name, var, m):
+        S.setdefault(name, {})[var] = (m & liq).fillna(False)
+
+    for k in (1.5, 2.0):
+        add("52주신고가", f"거래량{k}배", (c > F["hi250"]) & (v >= F["v50"] * k))
+    vcp = F["trend"].shift(1) & (F["contract"].shift(1) <= 0.5) & (F["v10"].shift(1) <= F["v50"].shift(1) * 0.8)
+    for k in (1.3, 1.8):
+        add("미너비니", f"VCP돌파·거래량{k}배", vcp & (c > F["hi10"]) & (v >= F["v50"] * k))
+    hi35 = F["h"].rolling(35).max().shift(1)
+    lo35 = F["l"].rolling(35).min().shift(1)
+    base = (hi35 - lo35) / hi35 <= 0.33
+    for k in (1.5, 2.0):
+        add("오닐", f"베이스돌파·거래량{k}배", F["trend"].shift(1) & base & (c > hi35) & (v >= F["v50"] * k))
+    slope_up = (F["ma150"] > F["ma150"].shift(10))
+    cross = (c > F["ma150"]) & (c.shift(1) <= F["ma150"].shift(1))
+    for k in (1.5, 2.0):
+        add("와인스타인", f"30주선돌파·거래량{k}배", cross & slope_up & (v >= F["v50"] * k))
+    side = (F["hi60"] - F["lo60"]) / F["hi60"] <= 0.25
+    if "수급_외국인" in W and "수급_기관합계" in W:
+        smart = (W["수급_외국인"] + W["수급_기관합계"]).rolling(40, min_periods=30).sum()
+        for k in (0.0, 0.005):
+            add("와이코프", f"매집후돌파·누적{k:.1%}", side & (smart > W["시가총액"] * k) & (c > F["hi60"]) & (v >= F["v50"] * 1.5))
+    newhi = c > F["hi250"]
+    lastnew = newhi.where(newhi).ffill(limit=15).notna() & ~newhi
+    box_top = F["h"].rolling(4).max().shift(1)
+    for k in (1.3, 1.8):
+        add("다바스", f"박스돌파·거래량{k}배", lastnew.shift(1).fillna(False) & (c > box_top) & (F["h"].shift(1) < box_top) &
+            (v >= F["v50"] * k))
+    inst = W.get("수급_연기금", W.get("수급_기관합계"))
+    if inst is not None and "수급_외국인" in W:
+        both = (W["수급_외국인"] > 0) & (inst > 0)
+        run3 = both & both.shift(1) & both.shift(2)
+        s5 = (W["수급_외국인"] + inst).rolling(5).sum()
+        nm = "연기금" if "수급_연기금" in W else "기관"
+        for k in (0.002, 0.004):
+            add("수급동반", f"외국인+{nm}·5일합{k:.1%}", run3 & (s5 >= W["시가총액"] * k) & (c > F["ma20"]))
+    if "공매도잔고금액" in W:
+        ratio = W["공매도잔고금액"].ffill(limit=5) / W["시가총액"]
+        top = ratio.rank(axis=1, pct=True) >= 0.8
+        down = ratio < ratio.shift(10)
+        for k in (20, 60):
+            add("숏커버링", f"잔고상위·{k}일고점", top & down & (c > F[f"hi{k}"]))
+    ev = W.get("공시")
+    if ev is not None and not ev.empty:
+        good = ev[(ev["성격"].astype(int) > 0) & (ev["정정"].astype(int) == 0)]
+        for cats, var in ((["자사주매입", "자사주소각"], "자사주"), (["공급계약"], "공급계약"), (["무상증자"], "무상증자")):
+            g = good[good["분류"].isin(cats)]
+            m = pd.DataFrame(False, index=c.index, columns=c.columns)
+            for d, t in zip(g["접수일"], g["종목코드"]):
+                if t in m.columns:
+                    p = m.index.searchsorted(d)                                   # 장중·장후 공시 → 그날 종가 판단
+                    if p < len(m.index):
+                        m.iat[p, m.columns.get_loc(t)] = True
+            add("공시호재", var, m & (c > F["ma20"]))
+    # 기준선: 같은 청산 규칙으로 무작위 진입 (유동성 종목 중 매일 약 1%)
+    rng = np.random.default_rng(7)
+    rnd = pd.DataFrame(rng.random(c.shape) < 0.01, index=c.index, columns=c.columns)
+    add("기준선(무작위)", "무작위진입", rnd & (c > 0))
+    return S
+
+
+# ── 거래 재현 ─────────────────────────────────────────────────────────────────
+def simulate(mask: pd.DataFrame, F: dict, W: dict, start: str, end: str, *, max_loss=0.08, trail="ma20",
+             hold=40, time_stop=10) -> pd.DataFrame:
+    o = W["시가"].to_numpy(float)
+    hi = F["h"].to_numpy(float)
+    lo = F["l"].to_numpy(float)
+    cl = F["c"].to_numpy(float)
+    tr = F[trail].to_numpy(float)
+    atr = F["atr"].to_numpy(float)
+    lo10 = F["lo10"].to_numpy(float)
+    idx = mask.index
+    m = mask.loc[(idx >= start) & (idx <= end)]
+    rows, cols = np.nonzero(m.to_numpy())
+    off = idx.get_loc(m.index[0]) if len(m) else 0
+    out = []
+    busy: dict[int, int] = {}                                                 # 종목별로 보유 중이면 새 신호 무시
+    order = np.lexsort((cols, rows))
+    T = len(idx)
+    for r, j in zip(rows[order], cols[order]):
+        i = r + off
+        if busy.get(j, -1) >= i or i + 1 >= T:
+            continue
+        e = o[i + 1, j]
+        if not np.isfinite(e) or e <= 0:
+            continue
+        stop = max(e * (1 - max_loss), min(lo10[i, j], e - 2 * atr[i, j]) if np.isfinite(atr[i, j]) else e * (1 - max_loss))
+        if stop >= e:
+            stop = e * (1 - max_loss)
+        R = e - stop
+        half_done, be, px_half, k = False, False, 0.0, i + 1
+        exit_px, why = None, ""
+        while k < min(T, i + 1 + hold):
+            hk, lk, ck = hi[k, j], lo[k, j], cl[k, j]
+            if not np.isfinite(hk):
+                k += 1
+                continue
+            ok = o[k, j] if np.isfinite(o[k, j]) else ck
+            if lk <= stop:
+                exit_px, why = (min(ok, stop) if k > i + 1 else stop), ("본전" if be else "손절")
+                break
+            if not half_done and hk >= e + 2 * R:
+                half_done, px_half = True, max(ok, e + 2 * R)
+            if not be and hk >= e + R:
+                be, stop = True, max(stop, e)
+            if half_done and np.isfinite(tr[k, j]) and ck < tr[k, j] and k + 1 < T:
+                nk = k + 1
+                exit_px, why, k = (o[nk, j] if np.isfinite(o[nk, j]) else ck), "추세이탈", nk
+                break
+            if k - (i + 1) >= time_stop and ck < e and not half_done and k + 1 < T:
+                nk = k + 1
+                exit_px, why, k = (o[nk, j] if np.isfinite(o[nk, j]) else ck), "시간손절", nk
+                break
+            k += 1
+        if exit_px is None:
+            k = min(k, T - 1)
+            exit_px, why = cl[k, j], ("기간만료" if k < T - 1 else "보유중")
+        if why == "보유중":
+            continue
+        gross = (0.5 * px_half + 0.5 * exit_px) / e - 1 if half_done else exit_px / e - 1
+        net = gross - COST
+        out.append((idx[i], mask.columns[j], e, stop, net, net / (R / e), k - i, why))
+        busy[j] = k
+    return pd.DataFrame(out, columns=["신호일", "종목코드", "진입가", "손절가", "수익률", "R", "보유일", "청산"])
+
+
+# ── 평가 ──────────────────────────────────────────────────────────────────────
+def metrics(t: pd.DataFrame) -> dict:
+    if t.empty:
+        return {"거래수": 0}
+    w, l_ = t[t["수익률"] > 0], t[t["수익률"] <= 0]
+    aw = float(w["수익률"].mean()) if len(w) else 0.0
+    al = float(l_["수익률"].mean()) if len(l_) else 0.0
+    gl = -float(l_["수익률"].sum())
+    return {
+        "거래수": int(len(t)), "승률": round(len(w) / len(t), 3),
+        "평균이익": round(aw, 4), "평균손실": round(al, 4),
+        "손익비": round(aw / -al, 2) if al < 0 else None,
+        "기대값": round(float(t["수익률"].mean()), 4), "기대값R": round(float(t["R"].mean()), 3),
+        "PF": round(float(w["수익률"].sum()) / gl, 2) if gl > 0 else None,
+        "평균보유일": round(float(t["보유일"].mean()), 1),
+        "월별양수비율": round(float((t.groupby(t["신호일"].str[:6])["수익률"].mean() > 0).mean()), 2),
+    }
+
+
+def by_window(t: pd.DataFrame) -> dict:
+    out = {}
+    for nm, a, b in WINDOWS:
+        x = t[(t["신호일"] >= a) & (t["신호일"] <= b)]
+        if len(x):
+            out[nm] = metrics(x)
+    return out
+
+
+def walk_forward(trades: dict[str, pd.DataFrame], start: str, end: str, train_m=12, test_m=3, min_n=15) -> dict:
+    """변형 여러 개 중 앞 train_m 개월 기대값이 가장 높은 것을 골라 다음 test_m 개월 거래만 모은다 (표본 밖 성적)."""
+    s = pd.Timestamp(start)
+    e = pd.Timestamp(end)
+    cur = s + pd.DateOffset(months=train_m)
+    oos, picks = [], []
+    while cur < e:
+        tr_a, tr_b = (cur - pd.DateOffset(months=train_m)).strftime("%Y%m%d"), (cur - pd.Timedelta(days=1)).strftime("%Y%m%d")
+        te_b = min(cur + pd.DateOffset(months=test_m) - pd.Timedelta(days=1), e).strftime("%Y%m%d")
+        best, bv = None, -9.0
+        for var, t in trades.items():
+            x = t[(t["신호일"] >= tr_a) & (t["신호일"] <= tr_b)]
+            if len(x) >= min_n and x["수익률"].mean() > bv:
+                best, bv = var, float(x["수익률"].mean())
+        if best is not None and bv > 0:                                       # 훈련 구간에서 손해면 그 분기는 쉬기
+            y = trades[best]
+            oos.append(y[(y["신호일"] >= cur.strftime("%Y%m%d")) & (y["신호일"] <= te_b)])
+        picks.append({"검증시작": cur.strftime("%Y%m%d"), "선택": best, "훈련기대값": round(bv, 4) if best else None})
+        cur = cur + pd.DateOffset(months=test_m)
+    t = pd.concat(oos, ignore_index=True) if oos else pd.DataFrame(columns=["신호일", "수익률", "R", "보유일"])
+    return {"표본밖": metrics(t), "구간별": by_window(t) if len(t) else {}, "선택기록": picks}
+
+
+def verdict(m: dict, base: dict) -> str:
+    if m.get("거래수", 0) < 30:
+        return "보류(표본 부족)"
+    ex = m["기대값"] - base.get("기대값", 0)
+    if m["기대값"] > 0 and ex > 0.005 and m.get("월별양수비율", 0) >= 0.55:
+        return "통과"
+    if m["기대값"] <= 0 or ex < -0.002:
+        return "미통과"
+    return "불분명"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--start", default="20190603")
+    ap.add_argument("--end", default=pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y%m%d"))
+    ap.add_argument("--out", default="results/lab")
+    a = ap.parse_args()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    W = load(a.start, a.end)
+    F = features(W)
+    SG = signals(F, W)
+    res, all_trades = {}, []
+    for name, vars_ in SG.items():
+        tr = {}
+        for var, m in vars_.items():
+            for trail in ("ma10", "ma20"):
+                key = f"{var}·{'10일선' if trail == 'ma10' else '20일선'} 청산"
+                t = simulate(m, F, W, a.start, a.end, trail=trail)
+                t["기법"], t["변형"] = name, key
+                tr[key] = t
+                all_trades.append(t)
+        res[name] = {"변형": {k: {**metrics(t), "구간별": by_window(t)} for k, t in tr.items()},
+                     "워크포워드": walk_forward(tr, a.start, a.end)}
+        best = max(res[name]["변형"].items(), key=lambda kv: kv[1].get("기대값", -9) if kv[1].get("거래수", 0) >= 30 else -9)
+        log(f"  {name}: 변형 {len(tr)} · 최고 {best[0]} 기대값 {best[1].get('기대값')} (거래 {best[1].get('거래수')}) · "
+            f"표본밖 {res[name]['워크포워드']['표본밖'].get('기대값')} (거래 {res[name]['워크포워드']['표본밖'].get('거래수', 0)})")
+    base = res.get("기준선(무작위)", {}).get("워크포워드", {}).get("표본밖", {})
+    for name in res:
+        res[name]["판정"] = verdict(res[name]["워크포워드"]["표본밖"], base)
+    summary = {
+        "기간": [a.start, a.end], "비용": COST,
+        "설명": {
+            "기대값": "거래 한 번당 평균 수익률(비용 차감). 승률 × 평균이익 − 패률 × 평균손실과 같다",
+            "기대값R": "처음 위험(진입가−손절가) 대비 평균 손익. +0.3R이면 1을 걸어 평균 0.3을 번다는 뜻",
+            "표본밖": "앞 12개월 성적으로 변형을 고르고 다음 3개월에 적용한 거래만 모은 성적 (과최적화 걸러내기)",
+            "판정": "표본밖 기대값이 양수이고 무작위 진입(같은 청산 규칙)보다 0.5%p 이상 높으며 월별 양수 비율 55% 이상이면 통과",
+        },
+        "기법": res,
+    }
+    (out / "summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    pd.concat(all_trades, ignore_index=True).to_csv(out / "trades.csv.gz", index=False, compression="gzip")
+    log("[검증실 완료] " + " · ".join(f"{k} {v['판정']}" for k, v in res.items()))
+
+
+if __name__ == "__main__":
+    main()

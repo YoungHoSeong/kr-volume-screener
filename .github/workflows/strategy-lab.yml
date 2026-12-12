@@ -1,0 +1,48 @@
+name: strategy-lab
+
+# 전문가 매매 기법 검증실: 보관된 KRX·DART 원데이터(data-cache)로 기법별 기대값·표본밖 성적을 잰다. KRX에 접속하지 않는다.
+# 결과(results/lab)는 다른 결과처럼 암호화해 results.enc 에 병합 저장한다. 로그에는 집계만 남긴다.
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "검증 시작일"
+        default: "20190603"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: strategy-lab
+  cancel-in-progress: false
+
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Restore encrypted results
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: python vault.py unpack results.enc results
+      - name: Check out data-cache branch
+        run: |
+          git fetch origin data-cache
+          git worktree add cache origin/data-cache
+      - name: Run lab
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          TZ: Asia/Seoul
+        run: python strategy_lab.py --start ${{ inputs.start }} --out results/lab
+      - name: Save encrypted results
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          set -o pipefail
+          bash save_results.sh "strategy-lab: $(date +%Y%m%d)" 2>&1 | sed '/로그인 ID/d'
