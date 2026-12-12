@@ -83,6 +83,7 @@ def load(start: str, end: str) -> dict:
     px = px[[is_common(c, names.get(c, "")) for c in px["종목코드"]]]
     f = C.adjust_factors(px)
     px = px.merge(f, on=["날짜", "종목코드"], how="left")
+    W_adj = f
     for c in ("시가", "고가", "저가", "종가"):
         px[c] = px[c].astype(float) * px["수정비율"].fillna(1.0)
     px.loc[px["거래량"] <= 0, ["시가", "고가", "저가"]] = np.nan          # 거래정지일
@@ -107,10 +108,33 @@ def load(start: str, end: str) -> dict:
     ev = _all_dart(pre, end)
     W["공시"] = ev
     W["names"] = names
+    W["수정검사"] = adjust_check(W_adj, ev)
     log(f"[데이터] {W['종가'].index[0]}~{W['종가'].index[-1]} · {W['종가'].shape[1]}종목 · "
         f"수급 {[k[3:] for k in W if k.startswith('수급_')]} · 공매도 {'있음' if '공매도잔고금액' in W else '없음'} · "
         f"공시 {len(ev)}건")
     return W
+
+
+def adjust_check(f: pd.DataFrame, ev: pd.DataFrame) -> dict:
+    """등락률로 찾은 기준가 변경일이 실제 공시(분할·병합·무상증자·감자·유증·합병·분할)와 맞는지 대조"""
+    f = f.sort_values(["종목코드", "날짜"])
+    chg = f[f.groupby("종목코드")["수정비율"].diff(-1).fillna(0).abs() > 1e-9]   # 이 날 이후 비율이 바뀜 → 다음 거래일이 변경일
+    nxt = f.groupby("종목코드")["날짜"].shift(-1)
+    days = pd.DataFrame({"종목코드": chg["종목코드"], "변경일": nxt.loc[chg.index]}).dropna()
+    if days.empty:
+        return {"보정건수": 0}
+    kinds = {"주식분할", "주식병합", "무상증자", "감자", "유상증자", "합병", "분할"}
+    e = ev[ev["분류"].isin(kinds)][["종목코드", "접수일", "분류"]] if not ev.empty else pd.DataFrame(columns=["종목코드", "접수일", "분류"])
+    hit, by = 0, {}
+    for t, d in zip(days["종목코드"], days["변경일"]):
+        lo = (pd.Timestamp(d) - pd.Timedelta(days=180)).strftime("%Y%m%d")
+        m = e[(e["종목코드"] == t) & (e["접수일"] >= lo) & (e["접수일"] <= d)]
+        if len(m):
+            hit += 1
+            k = m.iloc[-1]["분류"]
+            by[k] = by.get(k, 0) + 1
+    return {"보정건수": int(len(days)), "공시일치": hit, "일치율": round(hit / len(days), 3), "공시종류별": by,
+            "설명": "변경일 전 180일 안에 같은 종목의 분할·병합·무상증자·감자·유증·합병·분할 공시가 있으면 일치"}
 
 
 def _all_dart(pre: str, end: str) -> pd.DataFrame:
@@ -231,6 +255,17 @@ def signals(F: dict, W: dict) -> dict[str, dict[str, pd.DataFrame]]:
                     if p < len(m.index):
                         m.iat[p, m.columns.get_loc(t)] = True
             add("공시호재", var, m & (c > F["ma20"]))
+    # 대시보드 '관심 점수'(업종 카드) 6점 이상: 정배열2·MA20위1·MA20상승1·20일수익+1·외+기10일순매수1·저점상승1
+    if "수급_외국인" in W and "수급_기관합계" in W:
+        ma5, ma60 = c.rolling(5).mean(), c.rolling(60, min_periods=48).mean()
+        sc = ((ma5 > F["ma20"]) & (F["ma20"] > ma60)).astype(int) * 2
+        sc += (c >= F["ma20"]).astype(int) + (F["ma20"] > F["ma20"].shift(5)).astype(int)
+        sc += (c > c.shift(20)).astype(int)
+        sc += ((W["수급_외국인"] + W["수급_기관합계"]).rolling(10).sum() > 0).astype(int)
+        sc += (F["l"].rolling(10).min() > F["l"].rolling(10).min().shift(10)).astype(int)
+        first = (sc >= 6) & (sc.shift(1) < 6)                                 # 6점에 처음 올라선 날
+        add("관심점수", "6점이상 진입", first)
+        add("관심점수", "7점 진입", (sc == 7) & (sc.shift(1) < 7))
     # 기준선: 같은 청산 규칙으로 무작위 진입 (유동성 종목 중 매일 약 1%)
     rng = np.random.default_rng(7)
     rnd = pd.DataFrame(rng.random(c.shape) < 0.01, index=c.index, columns=c.columns)
@@ -394,8 +429,9 @@ def main():
     base = res.get("기준선(무작위)", {}).get("워크포워드", {}).get("표본밖", {})
     for name in res:
         res[name]["판정"] = verdict(res[name]["워크포워드"]["표본밖"], base)
+    log(f"[수정주가 대조] {json.dumps({k: v for k, v in W['수정검사'].items() if k != '설명'}, ensure_ascii=False)}")
     summary = {
-        "기간": [a.start, a.end], "비용": COST,
+        "기간": [a.start, a.end], "비용": COST, "수정주가대조": W["수정검사"],
         "설명": {
             "기대값": "거래 한 번당 평균 수익률(비용 차감). 승률 × 평균이익 − 패률 × 평균손실과 같다",
             "기대값R": "처음 위험(진입가−손절가) 대비 평균 손익. +0.3R이면 1을 걸어 평균 0.3을 번다는 뜻",
