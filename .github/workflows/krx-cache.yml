@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       what:
-        description: "stocks(전 종목) | index(지수) | both"
+        description: "stocks(전 종목 시세·외국인/기관) | extra(세부 투자자·공매도) | index(지수) | both(stocks+index)"
         default: "stocks"
       from_year:
         description: "시작 연도"
@@ -71,7 +71,8 @@ jobs:
           set -o pipefail
           # KRX 접속이 가끔 시간 초과로 끊겨 최대 4번 다시 시도 (받은 달은 보관돼 이어서 받음)
           for i in 1 2 3 4; do
-            if python krx_fill.py --start ${{ matrix.year }}0101 --end ${{ matrix.year }}1231 --budget-min 300 2>&1 | sed '/로그인 ID/d'; then exit 0; fi
+            if [ "${{ inputs.what }}" = "extra" ]; then S=krx_extra.py; else S=krx_fill.py; fi
+            if python $S --start ${{ matrix.year }}0101 --end ${{ matrix.year }}1231 --budget-min 300 2>&1 | sed '/로그인 ID/d'; then exit 0; fi
             echo "재시도 $i"; sleep $((i*90))
           done
           exit 1
@@ -89,7 +90,7 @@ jobs:
 
   index:
     needs: years
-    if: inputs.what != 'stocks'
+    if: inputs.what == 'index' || inputs.what == 'both'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:

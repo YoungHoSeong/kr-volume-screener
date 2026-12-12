@@ -1,0 +1,51 @@
+name: dart-events
+
+# DART 공시 이벤트(주요사항보고·거래소공시) 목록을 분류해 data-cache 브랜치에 암호화 보관한다. KRX에는 접속하지 않는다.
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: "시작일 (YYYYMMDD)"
+        default: "20180101"
+      end:
+        description: "끝일 (YYYYMMDD)"
+        default: "20261231"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dart-events
+  cancel-in-progress: false
+
+jobs:
+  events:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Check out data-cache branch
+        run: |
+          git fetch origin data-cache
+          git worktree add cache origin/data-cache
+      - name: Fetch DART events
+        env:
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          TZ: Asia/Seoul
+        run: python dart_events.py --start ${{ inputs.start }} --end ${{ inputs.end }}
+      - name: Commit cache
+        if: always()
+        run: |
+          cd cache
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A dart 2>/dev/null || true
+          git diff --cached --quiet && { echo "변경 없음"; exit 0; }
+          git commit -qm "dart events"
+          for i in 1 2 3; do git push origin HEAD:data-cache && break; git fetch origin data-cache && git rebase origin/data-cache; done

@@ -146,3 +146,41 @@ def save_index(df: pd.DataFrame) -> None:
             g = pd.concat([old, g], ignore_index=True)
         g = g.drop_duplicates(["날짜", "지수코드"], keep="last").sort_values(["날짜", "지수코드"])
         _write(ROOT / "index" / f"{y}.enc", g)
+
+
+# ── 공매도 (cache/krx/short/YYYYMM.enc) ──────────────────────────────────────
+# MySQL `daily_short(trade_date, stock_code, market, short_value, short_balance_qty, short_balance_value)`
+# 공매도 잔고는 KRX가 T+2에 공시하므로 최근 2거래일은 비어 있을 수 있다.
+SHORT_COLS = ["날짜", "종목코드", "시장", "공매도거래대금", "공매도잔고수량", "공매도잔고금액"]
+
+
+def load_short(days: list[str]) -> pd.DataFrame:
+    if not enabled():
+        return pd.DataFrame(columns=SHORT_COLS)
+    parts = [_read(ROOT / "short" / f"{m}.enc", SHORT_COLS) for m in _months(days)]
+    df = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=SHORT_COLS)
+    return df[df["날짜"].isin(set(days))] if not df.empty else df
+
+
+def save_short(df: pd.DataFrame) -> None:
+    if enabled():
+        _merge_save("short", SHORT_COLS, df, ["날짜", "종목코드"])
+
+
+# ── 수정주가 비율 (추가 수집 없이 등락률로 계산) ──────────────────────────────
+def adjust_factors(price: pd.DataFrame) -> pd.DataFrame:
+    """분할·병합·무상증자 등으로 기준가가 바뀐 날을 찾아 종목별 누적 수정비율을 붙인다.
+    KRX 등락률은 조정된 기준가 대비라서, 전일 종가 × (1+등락률) 과 실제 종가가 어긋나면 그 비율만큼 기준가가 바뀐 것.
+    수정종가 = 종가 × 수정비율 (가장 최근 날짜가 1).  반환: 날짜, 종목코드, 수정비율
+    """
+    p = price[["날짜", "종목코드", "종가", "등락률"]].copy()
+    p = p.sort_values(["종목코드", "날짜"])
+    prev = p.groupby("종목코드")["종가"].shift(1)
+    base = p["종가"] / (1 + p["등락률"].astype(float) / 100.0)      # 오늘의 (조정된) 기준가
+    r = (base / prev).where(prev > 0)
+    # 호가 단위 반올림 오차(±1.5%)는 무시하고, 그보다 크게 어긋날 때만 기준가 변경으로 본다
+    step = r.where((r - 1).abs() > 0.015).fillna(1.0)
+    # 과거 가격에 곱할 값: 이후에 일어난 모든 기준가 변경의 곱
+    p["_s"] = step
+    p["수정비율"] = p.groupby("종목코드")["_s"].transform(lambda s: s[::-1].cumprod()[::-1].shift(-1, fill_value=1.0))
+    return p[["날짜", "종목코드", "수정비율"]].reset_index(drop=True)

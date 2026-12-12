@@ -423,6 +423,10 @@ DASHBOARD_PASSWORD=... python vault.py unpack results.enc results   # 로컬에�
 - 형식: `cache/krx/price/YYYYMM.enc`, `cache/krx/flow/YYYYMM.enc`, `cache/krx/names.json.enc` — gzip CSV를 vault(AES-256-GCM)로 암호화. 저장소가 공개라 평문으로 두지 않는다.
 - 구조는 "날짜 × 종목코드" 한 줄: 앱 백엔드의 MySQL `daily_price(trade_date, stock_code, market, open, high, low, close, volume, value, change_rate, market_cap)`, `daily_flow(trade_date, stock_code, market, investor, net_value)`로 그대로 옮긴다.
 - 지수: `cache/krx/index/YYYY.enc` — 코스피·코스닥의 모든 지수(종합·코스피200·업종 등) 일별 시가·고가·저가·종가·거래량·거래대금. MySQL `daily_index(trade_date, index_code, index_name, market, open, high, low, close, volume, value)`.
+- 세부 투자자: 같은 `flow/` 파일에 연기금·투신·사모·금융투자·개인·기타법인 순매수를 `투자자` 열로 추가(`krx-cache` what=extra).
+- 공매도: `cache/krx/short/YYYYMM.enc` — 공매도거래대금, 공매도잔고수량·금액(잔고는 T+2 공시). MySQL `daily_short(trade_date, stock_code, market, short_value, short_balance_qty, short_balance_value)`.
+- 수정주가: 추가 수집 없이 `krx_cache.adjust_factors(price)`가 등락률로 기준가 변경일(분할·병합·무상증자·유증 권리락)을 찾아 `수정비율`을 계산. 수정종가 = 종가 × 수정비율. 앱 DB에는 `daily_price.adj_factor` 열로 두면 된다.
+- 공시 이벤트: `cache/dart/YYYY.enc` (워크플로 `dart-events`) — DART 주요사항보고·거래소공시를 보고서명으로 분류(유상증자·CB/BW·자사주 매입/처분·공급계약·최대주주 변경·관리종목 지정/해제·거래정지·투자경고 등)하고 성격(악재 −1 / 중립 0 / 호재 +1)을 붙인다. 관리종목 이력도 여기서 나온다. MySQL `disclosure_event(rcept_dt, stock_code, corp_name, market, report_name, rcept_no, category, tone, is_amend)`.
 - 채우기: 워크플로 `krx-cache`(`what`: stocks=전 종목, index=지수, both)(연도 범위 입력, 한 해씩 차례로, 작업당 320분 한도, 다시 돌리면 이어서 받음).
 - 여러 해 검증: `backtest` 워크플로 `start` 입력(예: 20190603). 결과는 구간별(코로나 급락·반등, 2021 고점권, 2022 하락장, 2023~24, 2025~26 상승장, 고점 이후, 전체)로도 나눠 본다.
 
