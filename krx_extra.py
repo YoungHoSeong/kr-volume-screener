@@ -11,6 +11,7 @@ import argparse
 import sys
 import time
 
+import numpy as np
 import pandas as pd
 
 import krx_cache as C
@@ -54,30 +55,49 @@ def _code(s) -> pd.Series:
 
 
 def short_day(md, d: str) -> pd.DataFrame:
-    out = []
+    """공매도 거래대금·잔고. 두 조회는 따로 시도해 한쪽만 되어도 저장한다."""
+    out, errs = [], []
     for mkt in MKTS:
-        md._wait()
-        v = md.stock.get_shorting_value_by_ticker(d, mkt)
-        val = v[("거래대금", "공매도")] if v is not None and not v.empty else pd.Series(dtype=float)
-        val.index = _code(val.index).values
-        md._wait()
-        b = md.stock.get_shorting_balance_by_ticker(d, mkt)
-        if b is not None and not b.empty and "티커" in b.columns:
-            b = b.set_index("티커")
-        if b is not None and not b.empty:
-            b.index = _code(b.index).values
+        val = pd.Series(dtype=float)
+        try:
+            md._wait()
+            v = md.stock.get_shorting_value_by_ticker(d, mkt)
+            if v is not None and not v.empty:
+                col = ("거래대금", "공매도") if ("거래대금", "공매도") in v.columns else next(
+                    (c for c in v.columns if "공매도" in str(c) and "대금" in str(c)), None)
+                if col is not None:
+                    val = pd.to_numeric(v[col], errors="coerce")
+                    val.index = _code(val.index).values
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"거래 {type(e).__name__}: {str(e)[:80]}")
+        bal = None
+        try:
+            md._wait()
+            b = md.stock.get_shorting_balance_by_ticker(d, mkt)
+            if b is not None and not b.empty:
+                if "티커" in b.columns:
+                    b = b.set_index("티커")
+                b.index = _code(b.index).values
+                qn = next((c for c in b.columns if "잔고" in str(c) and "금액" not in str(c)), None)
+                an = next((c for c in b.columns if "금액" in str(c)), None)
+                bal = pd.DataFrame({"공매도잔고수량": pd.to_numeric(b[qn], errors="coerce") if qn else np.nan,
+                                    "공매도잔고금액": pd.to_numeric(b[an], errors="coerce") if an else np.nan}, index=b.index)
+        except Exception as e:  # noqa: BLE001
+            errs.append(f"잔고 {type(e).__name__}: {str(e)[:80]}")
         x = pd.DataFrame({"공매도거래대금": val})
-        if b is not None and not b.empty:
-            x = x.join(b[["공매도잔고", "공매도금액"]].rename(columns={"공매도잔고": "공매도잔고수량", "공매도금액": "공매도잔고금액"}),
-                       how="outer")
+        if bal is not None:
+            x = x.join(bal, how="outer")
         if x.empty:
             continue
         x.index.name = "종목코드"
         x = x.reset_index()
-        x["종목코드"] = _code(x["종목코드"]).values
         x["날짜"], x["시장"] = d, mkt
         out.append(x)
-    return pd.concat(out, ignore_index=True) if out else pd.DataFrame(columns=C.SHORT_COLS)
+    if not out:
+        raise RuntimeError(" / ".join(errs) or "빈 응답")
+    if errs:
+        log(f"    공매도 일부 실패 {d}: {errs[0]}")
+    return pd.concat(out, ignore_index=True)
 
 
 def main() -> None:
@@ -138,7 +158,7 @@ def main() -> None:
         have = set(cs["날짜"].astype(str)) if not cs.empty else set()
         miss = [d for d in days if d not in have]
         log(f"  공매도: 보관 {len(have)}일 · 받을 {len(miss)}일")
-        buf, cur = [], None
+        buf, cur, sfail = [], None, 0
         for i, d in enumerate(miss):
             if time.time() > deadline or stop:
                 log("  시간 한도 도달 또는 KRX 거부 — 다음 실행에서 이어서 받음")
@@ -148,10 +168,14 @@ def main() -> None:
             cur = d[:6]
             try:
                 x = short_day(md, d)
-                g.ok()
-            except Exception:  # noqa: BLE001
-                fails += 1
-                stop = stop or g.fail()
+                sfail = 0
+            except Exception as e:  # noqa: BLE001
+                sfail += 1
+                if sfail <= 3:
+                    log(f"    공매도 실패 {d}: {str(e)[:200]}")
+                if sfail >= 15:
+                    log("  공매도 조회가 계속 실패 — 이번 실행은 공매도 건너뜀(원인 확인 필요)")
+                    break
                 continue
             if not x.empty:
                 buf.append(x)
