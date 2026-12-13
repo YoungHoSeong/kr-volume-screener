@@ -24,6 +24,8 @@
   윗꼬리_고점 : 60일 +40% 급등 뒤의 윗꼬리 (설거지 가설 비교용)
   하락장_* : 코스피 하락장 날에만 — 역행 강세주(상대강도 상위 10%·정배열·52주 고점 근처), 과매도 반등(5일 −15%·투매 거래량, 외국인+연기금 순매수 변형),
               하락장 연기금 매집. 같은 하락장의 무작위 진입(하락장_기준선)과 비교
+  박스권하단 : 상승 박스(60일 폭 12~40%, 저점 상승·50일선 상승) 하단 25% 안에서 반등한 날 매수,
+              손절 = 20일 저점 −2%, 목표 = 박스 상단 −2% (전용 청산, 최대 30일)
   ※ 숏커버링은 공매도 전면 금지 기간(2023-11-06 ~ 2025-03-30)을 뺀다
 
 청산(모든 기법 공통, 우리 단기 운영 규칙과 같은 뼈대):
@@ -309,6 +311,18 @@ def signals(F: dict, W: dict) -> dict[str, dict[str, pd.DataFrame]]:
         add("윗꼬리매집_바닥", f"바닥·윗꼬리{k}회+·눌림매수", (n_w >= k) & bottom & hold_or_rise & (F["v10"] < F["v50"]) & (c < c.shift(3)))
         add("윗꼬리매집_바닥", f"바닥·윗꼬리{k}회+·돌파매수", (n_w >= k) & bottom & hold_low & (c > F["hi20"]))
         add("윗꼬리_고점", f"고점·윗꼬리{k}회+·눌림매수(비교용)", (n_w >= k) & top_ & hold_low & (c < c.shift(3)))
+    # 상승 박스권 하단 매수(사용자 기법): 60일 안에서 오르내리는 박스, 저점은 높아지는 중, 박스 하단 25% 안에서 반등한 날
+    #   손절 = 최근 20일 저점 −2%, 목표 = 박스 상단(60일 고점) −2% → 전용 청산(simulate_box)으로 따로 잰다
+    hi60, lo20 = F["hi60"], F["l"].rolling(20).min()
+    width = (hi60 - lo20) / lo20
+    rising = (lo20 > F["l"].rolling(60).min().shift(20)) & (F["ma50"] > F["ma50"].shift(20))
+    near_bottom = c <= lo20 + 0.25 * (hi60 - lo20)
+    bounce = (c > c.shift(1)) & (c > lo20 * 1.01)
+    rr_ok = (hi60 * 0.98 - c) >= 2 * (c - lo20 * 0.98)
+    box = (width >= 0.12) & (width <= 0.40) & rising & near_bottom & bounce
+    add("박스권하단", "상승박스 하단 반등", box)
+    add("박스권하단", "상승박스 하단 반등·손익비 2 이상", box & rr_ok)
+    add("박스권하단", "상승박스 하단 반등·손익비 2 이상·거래량 줄어든 눌림", box & rr_ok & (F["v10"] < F["v50"]))
     # ── 하락장 전용 후보 (지수 하락장 = 종가 < 60일선 이고 20일선 < 60일선, regime.py 와 같은 정의) ──
     #   하락장에서만 신호를 내고, 같은 하락장의 무작위 진입과 비교한다.
     down = _down_days(c.index)
@@ -473,6 +487,48 @@ def walk_forward(trades: dict[str, pd.DataFrame], start: str, end: str, train_m=
         cur = cur + pd.DateOffset(months=test_m)
     t = pd.concat(oos, ignore_index=True) if oos else pd.DataFrame(columns=["신호일", "수익률", "R", "보유일"])
     return {"표본밖": metrics(t), "구간별": by_window(t) if len(t) else {}, "선택기록": picks}
+
+
+def simulate_box(mask: pd.DataFrame, F: dict, W: dict, start: str, end: str, hold=30) -> pd.DataFrame:
+    """박스권 매매: 손절 = 진입 전 20일 저점 −2%, 목표 = 60일 고점(박스 상단) −2%. 먼저 닿는 쪽, 최대 hold일."""
+    o, hi, lo, cl = W["시가"].to_numpy(float), F["h"].to_numpy(float), F["l"].to_numpy(float), F["c"].to_numpy(float)
+    lo20 = F["l"].rolling(20).min().to_numpy(float)
+    hi60 = F["hi60"].to_numpy(float)
+    idx = mask.index
+    m = mask.loc[(idx >= start) & (idx <= end)]
+    rows, cols = np.nonzero(m.to_numpy())
+    off = idx.get_loc(m.index[0]) if len(m) else 0
+    T = len(idx)
+    out, busy = [], {}
+    for r, j in sorted(zip(rows, cols)):
+        i = r + off
+        if busy.get(j, -1) >= i or i + 1 >= T:
+            continue
+        e = o[i + 1, j]
+        stop, tgt = lo20[i, j] * 0.98, hi60[i, j] * 0.98
+        if not (np.isfinite(e) and e > 0 and np.isfinite(stop) and np.isfinite(tgt)) or stop >= e or tgt <= e:
+            continue
+        x, k, why = None, i + 1, ""
+        while k < min(T, i + 1 + hold):
+            if not np.isfinite(hi[k, j]):
+                k += 1
+                continue
+            ok_ = o[k, j] if np.isfinite(o[k, j]) else cl[k, j]
+            if lo[k, j] <= stop:
+                x, why = (min(ok_, stop) if k > i + 1 else stop), "손절"
+                break
+            if hi[k, j] >= tgt:
+                x, why = max(ok_, tgt), "목표"
+                break
+            k += 1
+        if x is None:
+            if i + 1 + hold >= T:
+                continue
+            k = min(k, T - 1)
+            x, why = cl[k, j], "기간만료"
+        out.append((idx[i], mask.columns[j], e, stop, x / e - 1 - COST, (x / e - 1 - COST) / ((e - stop) / e), k - i, why))
+        busy[j] = k
+    return pd.DataFrame(out, columns=["신호일", "종목코드", "진입가", "손절가", "수익률", "R", "보유일", "청산"])
 
 
 def simulate_plan(mask: pd.DataFrame, F: dict, W: dict, start: str, end: str, *, atr_k: float, max_loss: float,
@@ -731,6 +787,12 @@ def main():
     for name, vars_ in SG.items():
         tr = {}
         for var, m in vars_.items():
+            if name == "박스권하단":                      # 박스 전용 청산: 하단 이탈 손절 / 상단 목표
+                t = simulate_box(m, F, W, a.start, a.end)
+                t["기법"], t["변형"] = name, f"{var}·박스 상단 목표"
+                tr[f"{var}·박스 상단 목표"] = t
+                all_trades.append(t)
+                continue
             for trail in ("ma10", "ma20"):
                 key = f"{var}·{'10일선' if trail == 'ma10' else '20일선'} 청산"
                 t = simulate(m, F, W, a.start, a.end, trail=trail)
