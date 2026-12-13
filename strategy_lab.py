@@ -278,7 +278,8 @@ def signals(F: dict, W: dict) -> dict[str, dict[str, pd.DataFrame]]:
 
 # ── 거래 재현 ─────────────────────────────────────────────────────────────────
 def simulate(mask: pd.DataFrame, F: dict, W: dict, start: str, end: str, *, max_loss=0.08, trail="ma20",
-             hold=40, time_stop=10) -> pd.DataFrame:
+             hold=40, time_stop=10, be_mode="be") -> pd.DataFrame:
+    """be_mode: +1R 도달 후 손절 처리 — "be" 본전(진입가+비용 0.3%) / "half" 진입가−0.5R / "none" 그대로"""
     o = W["시가"].to_numpy(float)
     hi = F["h"].to_numpy(float)
     lo = F["l"].to_numpy(float)
@@ -319,8 +320,8 @@ def simulate(mask: pd.DataFrame, F: dict, W: dict, start: str, end: str, *, max_
                 break
             if not half_done and hk >= e + 2 * R:
                 half_done, px_half = True, max(ok, e + 2 * R)
-            if not be and hk >= e + R:
-                be, stop = True, max(stop, e)
+            if not be and hk >= e + R and be_mode != "none":
+                be, stop = True, max(stop, e * (1 + COST) if be_mode == "be" else e - 0.5 * R)
             if half_done and np.isfinite(tr[k, j]) and ck < tr[k, j] and k + 1 < T:
                 nk = k + 1
                 exit_px, why, k = (o[nk, j] if np.isfinite(o[nk, j]) else ck), "추세이탈", nk
@@ -363,6 +364,12 @@ def metrics(t: pd.DataFrame) -> dict:
 
 def by_window(t: pd.DataFrame) -> dict:
     out = {}
+    if len(t):
+        last = pd.Timestamp(str(t["신호일"].max()))
+        a6 = (last - pd.Timedelta(days=182)).strftime("%Y%m%d")
+        x = t[t["신호일"] >= a6]
+        if len(x):
+            out["최근 6개월"] = metrics(x)          # 9년 평균보다 확실히 나쁘면 신호가 죽어 가는 중
     for nm, a, b in WINDOWS:
         x = t[(t["신호일"] >= a) & (t["신호일"] <= b)]
         if len(x):
@@ -455,6 +462,49 @@ def mc_calibration(trades: pd.DataFrame, F: dict, W: dict, n_paths=2000, look=60
     return res
 
 
+def distribution_study(F: dict, W: dict, start: str, end: str) -> dict:
+    """'설거지'(세력이 개인에게 물량을 넘기는 구간) 회피 필터 검증.
+    급등 종목(5일 +30% 이상, 유동성 기준 통과) 가운데 아래를 모두 만족하면 '설거지 의심':
+      거래량 50일 평균 3배 이상 + 5일 개인 순매수 > 0 + 5일 외국인+기관(+기타법인) 순매도
+      + 직전 60일 안에 CB·BW·EB 발행, 유상증자, 최대주주 변경, 투자경고·위험 공시
+    같은 급등 종목 중 의심 아님과 다음날 시가 매수 후 20일 수익률을 비교한다(같은 급등끼리 비교해야 공정)."""
+    c, v = F["c"], F["v"]
+    o = W["시가"]
+    if "수급_개인" not in W or "수급_외국인" not in W:
+        return {"설명": "개인 수급이 없어 건너뜀"}
+    r5 = c / c.shift(5) - 1
+    surge = (r5 >= 0.30) & F["liquid"] & (v >= F["v50"] * 3)
+    smart = W["수급_외국인"] + W.get("수급_기관합계", 0) + W.get("수급_기타법인", 0)
+    retail_buy = W["수급_개인"].rolling(5).sum() > 0
+    smart_sell = smart.rolling(5).sum() < 0
+    ev = W.get("공시")
+    bad = pd.DataFrame(False, index=c.index, columns=c.columns)
+    if ev is not None and not ev.empty:
+        e = ev[ev["분류"].isin(["CB발행", "BW발행", "EB발행", "유상증자", "최대주주변경", "투자경고", "투자위험"]) & (ev["정정"].astype(int) == 0)]
+        for d, t in zip(e["접수일"], e["종목코드"]):
+            if t in bad.columns:
+                p = bad.index.searchsorted(d)
+                if p < len(bad.index):
+                    bad.iloc[p:p + 60, bad.columns.get_loc(t)] = True                 # 공시 후 60거래일 동안 표시(과거만 봄)
+    flag = surge & retail_buy & smart_sell & bad
+    fwd = o.shift(-21) / o.shift(-1) - 1                                               # 다음날 시가 → 20거래일 뒤 시가
+    rng_ = (c.index >= start) & (c.index <= end)
+    def stat(m):
+        x = fwd.where(m.fillna(False) & np.broadcast_to(rng_[:, None], m.shape)).stack().dropna()
+        x = x[np.isfinite(x)]
+        return {"건수": int(len(x)), "평균": round(float(x.mean()), 4) if len(x) else None,
+                "중앙값": round(float(x.median()), 4) if len(x) else None,
+                "−20%이하비율": round(float((x <= -0.2).mean()), 3) if len(x) else None}
+    out = {"설거지의심": stat(flag), "급등중_의심아님": stat(surge & ~flag),
+           "급등중_수급만(공시없음)": stat(surge & retail_buy & smart_sell & ~bad)}
+    a, b = out["설거지의심"], out["급등중_의심아님"]
+    if a["건수"] >= 30 and a["평균"] is not None and b["평균"] is not None:
+        out["판정"] = "쓸모 있음(피할 가치)" if a["평균"] < b["평균"] - 0.02 else "차이 작음(버림)"
+    else:
+        out["판정"] = "보류(표본 부족)"
+    return out
+
+
 def verdict(m: dict, base: dict) -> str:
     if m.get("거래수", 0) < 30:
         return "보류(표본 부족)"
@@ -497,10 +547,24 @@ def main():
         res[name]["판정"] = verdict(res[name]["워크포워드"]["표본밖"], base)
     log(f"[수정주가 대조] {json.dumps({k: v for k, v in W['수정검사'].items() if k != '설명'}, ensure_ascii=False)}")
     tall = pd.concat([t for t in all_trades if len(t)], ignore_index=True)
+    # 본전 손절 방식 비교: 모든 기법 신호를 합쳐 20일선 청산으로, +1R 뒤 손절 처리만 바꿔 본다
+    pool = None
+    for name, vars_ in SG.items():
+        if name.startswith("기준선"):
+            continue
+        for m in vars_.values():
+            pool = m if pool is None else (pool | m)
+    be_cmp = {}
+    if pool is not None:
+        for mode, nm in (("be", "본전(진입가+비용)"), ("half", "진입가−0.5R"), ("none", "올리지 않음")):
+            be_cmp[nm] = {**metrics(simulate(pool, F, W, a.start, a.end, be_mode=mode)), }
+        log(f"[본전 손절 비교] " + " · ".join(f"{k}: 기대값 {v.get('기대값')} 승률 {v.get('승률')} (거래 {v.get('거래수')})" for k, v in be_cmp.items()))
+    dist = distribution_study(F, W, a.start, a.end)
+    log(f"[설거지 필터] {json.dumps(dist, ensure_ascii=False)}")
     mc = mc_calibration(tall, F, W)
     log(f"[확률 대조] {json.dumps(mc, ensure_ascii=False)}")
     summary = {
-        "기간": [a.start, a.end], "비용": COST, "수정주가대조": W["수정검사"], "목표먼저확률_대조": mc,
+        "기간": [a.start, a.end], "비용": COST, "수정주가대조": W["수정검사"], "본전손절비교": be_cmp, "설거지필터": dist, "목표먼저확률_대조": mc,
         "설명": {
             "기대값": "거래 한 번당 평균 수익률(비용 차감). 승률 × 평균이익 − 패률 × 평균손실과 같다",
             "기대값R": "처음 위험(진입가−손절가) 대비 평균 손익. +0.3R이면 1을 걸어 평균 0.3을 번다는 뜻",

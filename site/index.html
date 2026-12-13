@@ -1001,12 +1001,15 @@ function fold(kind, label, node) {
   return d;
 }
 
+// 본전 손절 = 매수가 + 왕복 비용(수수료·세금 약 0.3%). 여기서 팔려야 실제로 손해가 없음
+const beOf = B => B ? Math.ceil(B * 1.003) : B;
+
 function holdStop(h) {
   // 보유 종목의 지금 손절가: +1R 도달 전에는 처음 손절, 도달 후에는 매수가(본전)와 돌파한 옛 고점·매물대 지지 중 높은 값
   const B = h["매수가"], C = h["종가"], r1 = h["익절1R"], s0 = h["무효화"];
   const hit = r1 && C >= r1 || (h["추적손절"] && s0 && h["추적손절"] > s0);
   if (!hit || !B) return { v: s0, why: null, moved: false };
-  let v = B, why = "매수가(본전)";
+  let v = beOf(B), why = "본전(매수가+비용 0.3%)";
   if (h["추적손절"] && h["추적손절"] > v && h["추적손절"] < C) { v = h["추적손절"]; why = (h["추적손절근거"] || "").replace(" (+1R 도달 후 올린 손절)", ""); }
   return { v, why, moved: true };
 }
@@ -1035,9 +1038,9 @@ function holdPlan(h) {
   const longPlan = (tag, t1, t1n, t2, t2n, maN, maV, stop, stopWhy, period) => {
     if (!t2 || !stop) return null;
     const lines = [], hit1 = t1 && C >= t1, hit2 = C >= t2, r1 = holdStop(h).moved;
-    const st = hit1 || r1 ? Math.max(stop, B) : stop;     // 이미 +1R(손절폭만큼) 올랐거나 첫 목표에 닿았으면 어느 기간이든 본전 아래로 두지 않음
+    const st = hit1 || r1 ? Math.max(stop, beOf(B)) : stop;     // 이미 +1R(손절폭만큼) 올랐거나 첫 목표에 닿았으면 어느 기간이든 본전 아래로 두지 않음
     const why = hit1 ? `${t1n} 도달` : "이미 +1R(처음 손절폭만큼) 상승";
-    lines.push(["손절", `${num(st)}원${st > stop ? " (올림)" : ""}`, st > stop ? `${why}해서 손절을 ${stopWhy}(${num(stop)}원)에서 본전(매수가 ${num(B)}원)으로 올림 · 이후 새로 돌파한 고점 아래로 계속 올림 (${amt(st, q)})` : `${stopWhy}. 이탈 시 전량 정리 (${amt(st, q)})`]);
+    lines.push(["손절", `${num(st)}원${st > stop ? " (올림)" : ""}`, st > stop ? `${why}해서 손절을 ${stopWhy}(${num(stop)}원)에서 본전(매수가 ${num(B)}원+비용 0.3%)으로 올림 · 이후 새로 돌파한 고점 아래로 계속 올림 (${amt(st, q)})` : `${stopWhy}. 이탈 시 전량 정리 (${amt(st, q)})`]);
     const vz = h["매물대저항"], vpWarn = (p) => vz && vz > C && vz < p ? ` · 그 전에 매물대 저항 ${num(vz)}원에서 막힐 수 있음` : "";
     if (t1 && third > 0) lines.push(["매도 ①", hit1 ? `지금 ${third.toLocaleString()}주` : `${num(t1)}원에서 ${third.toLocaleString()}주`, `${t1n}${hit1 ? " 도달" : ""}: 1/3 익절 (${amt(hit1 ? C : t1, third)}), 손절을 본전으로${hit1 ? "" : vpWarn(t1)}`]);
     if (third > 0) lines.push(["매도 ②", hit2 ? `지금 ${third.toLocaleString()}주` : `${num(t2)}원에서 ${third.toLocaleString()}주`, `${t2n}: 1/3 익절 (${amt(hit2 ? C : t2, third)})`]);
@@ -2421,7 +2424,7 @@ function horizonTable(x, base, opt = {}) {
   for (const [n, per] of [["단기", "3~20일"], ["중기", "1~3개월"], ["장기", "6개월~1년"]]) {
     const tg = x[`${n}_목표`], q = qty(x[`${n}_손절`]);
     let st = x[`${n}_손절`];
-    if (opt.hold && HS?.moved) st = n === "단기" ? HS.v : Math.max(st || 0, HB);   // +1R 도달 후에는 어느 기간이든 본전 아래로 내리지 않음
+    if (opt.hold && HS?.moved) st = n === "단기" ? HS.v : Math.max(st || 0, beOf(HB));   // +1R 도달 후에는 어느 기간이든 본전 아래로 내리지 않음
     // 보유 종목: 실행 계획의 매도 지점(①②)을 같은 줄에 점으로 (단기 ① +1R / 중기 ① 1차 저항 ② 중기 목표 / 장기 ① 중기 목표 ② 장기 목표)
     const mk = !opt.hold ? [] : n === "단기" ? (x["익절1R"] ? [{ p: x["익절1R"], t: "①", k: "tgt" }]
       : []) : n === "중기" ? [...(x["1차저항"] ? [{ p: x["1차저항"], t: "①", k: "tgt" }] : []), ...(x["매물대저항"] ? [{ p: x["매물대저항"], t: "매물대", k: "vp" }] : []), ...(tg ? [{ p: tg, t: "②", k: "tgt" }] : [])]
