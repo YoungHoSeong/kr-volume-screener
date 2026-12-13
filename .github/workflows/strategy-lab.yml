@@ -8,6 +8,9 @@ on:
       start:
         description: "검증 시작일"
         default: "20190603"
+      horizon_only:
+        description: "보유 기간별 비교만 (true/false)"
+        default: "false"
 
 permissions:
   contents: write
@@ -43,7 +46,7 @@ jobs:
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
           TZ: Asia/Seoul
-        run: python strategy_lab.py --start ${{ inputs.start }} --out results/lab
+        run: python strategy_lab.py --start ${{ inputs.start }} --out results/lab $([ "${{ inputs.horizon_only }}" = "true" ] && echo --horizon-only)
       - name: Save encrypted results
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}

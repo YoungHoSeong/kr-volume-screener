@@ -400,6 +400,118 @@ def walk_forward(trades: dict[str, pd.DataFrame], start: str, end: str, train_m=
     return {"표본밖": metrics(t), "구간별": by_window(t) if len(t) else {}, "선택기록": picks}
 
 
+def simulate_plan(mask: pd.DataFrame, F: dict, W: dict, start: str, end: str, *, atr_k: float, max_loss: float,
+                  parts: tuple, trail: str | None, hold: int) -> pd.DataFrame:
+    """보유 기간별 실행 계획 재현 (중기·장기 비교용).
+    손절 = 진입가 − atr_k×ATR (최대 max_loss), +1R 도달 시 본전(+비용)으로.
+    parts = 분할 익절 R 배수들(각 1/3), 나머지는 종가가 trail 이동평균 아래면 다음날 시가 청산, 최대 hold 거래일.
+    trail=None, parts=() 이면 손절 없이 hold일 뒤 시가 청산(그냥 들고 있기)."""
+    o, hi, lo, cl = W["시가"].to_numpy(float), F["h"].to_numpy(float), F["l"].to_numpy(float), F["c"].to_numpy(float)
+    atr = F["atr"].to_numpy(float)
+    ma = F[trail].to_numpy(float) if trail else None
+    idx = mask.index
+    m = mask.loc[(idx >= start) & (idx <= end)]
+    rows, cols = np.nonzero(m.to_numpy())
+    off = idx.get_loc(m.index[0]) if len(m) else 0
+    T = len(idx)
+    out, busy = [], {}
+    for r, j in sorted(zip(rows, cols)):
+        i = r + off
+        if busy.get(j, -1) >= i or i + 1 >= T:
+            continue
+        e = o[i + 1, j]
+        if not np.isfinite(e) or e <= 0:
+            continue
+        if not trail and not parts:                       # 그냥 들고 있기
+            k = min(T - 1, i + 1 + hold)
+            if i + 1 + hold >= T:
+                continue
+            x = o[k, j] if np.isfinite(o[k, j]) else cl[k, j]
+            if not np.isfinite(x):
+                continue
+            out.append((idx[i], mask.columns[j], x / e - 1 - COST, hold))
+            busy[j] = k
+            continue
+        a = atr[i, j] if np.isfinite(atr[i, j]) else e * 0.03
+        stop = max(e * (1 - max_loss), e - atr_k * a)
+        R = e - stop
+        left, got, done_parts, be = 1.0, 0.0, 0, False
+        k, ended = i + 1, False
+        while k < min(T, i + 1 + hold):
+            hk, lk, ck = hi[k, j], lo[k, j], cl[k, j]
+            if not np.isfinite(hk):
+                k += 1
+                continue
+            ok_ = o[k, j] if np.isfinite(o[k, j]) else ck
+            if lk <= stop:
+                got += left * ((min(ok_, stop) if k > i + 1 else stop) / e)
+                left, ended = 0.0, True
+                break
+            if not be and hk >= e + R:
+                be, stop = True, max(stop, e * (1 + COST))
+            while done_parts < len(parts) and hk >= e + parts[done_parts] * R and left > 1e-9:
+                q = min(left, 1 / 3)
+                got += q * max(ok_, e + parts[done_parts] * R) / e
+                left -= q
+                done_parts += 1
+            if left > 1e-9 and done_parts > 0 and np.isfinite(ma[k, j]) and ck < ma[k, j] and k + 1 < T:
+                nk = k + 1
+                got += left * ((o[nk, j] if np.isfinite(o[nk, j]) else ck) / e)
+                left, ended, k = 0.0, True, nk
+                break
+            k += 1
+        if not ended:
+            if k >= T - 1 and left > 1e-9 and i + 1 + hold >= T:
+                continue                                   # 아직 보유 중 → 제외
+            k = min(k, T - 1)
+            got += left * (cl[k, j] / e)
+        out.append((idx[i], mask.columns[j], got - 1 - COST, k - i))
+        busy[j] = k
+    df = pd.DataFrame(out, columns=["신호일", "종목코드", "수익률", "보유일"])
+    df["R"] = df["수익률"]                                 # metrics 호환 (이 비교에서는 % 기준만 봄)
+    return df
+
+
+HORIZONS = [
+    ("단기(현행·최대 40일)", None),
+    ("중기 계획(최대 60일)", dict(atr_k=3, max_loss=0.15, parts=(2, 4), trail="ma20", hold=60)),
+    ("장기 계획(최대 250일)", dict(atr_k=4, max_loss=0.25, parts=(3, 6), trail="ma50", hold=250)),
+    ("그냥 60일 보유", dict(atr_k=0, max_loss=1, parts=(), trail=None, hold=60)),
+    ("그냥 120일 보유", dict(atr_k=0, max_loss=1, parts=(), trail=None, hold=120)),
+    ("그냥 250일 보유", dict(atr_k=0, max_loss=1, parts=(), trail=None, hold=250)),
+]
+
+
+def horizon_compare(SG: dict, F: dict, W: dict, start: str, end: str) -> dict:
+    """같은 진입 신호를 보유 기간·청산 방식만 바꿔 비교. 기법별로 변형들을 합친 신호를 쓴다."""
+    res = {}
+    for name, vars_ in SG.items():
+        pool = None
+        for m in vars_.values():
+            pool = m if pool is None else (pool | m)
+        if pool is None:
+            continue
+        row = {}
+        for hn, kw in HORIZONS:
+            t = simulate(pool, F, W, start, end) if kw is None else simulate_plan(pool, F, W, start, end, **kw)
+            mt = metrics(t)
+            if len(t):
+                mt["최악"] = round(float(t["수익률"].min()), 3)
+                mt["구간별"] = {k: {"기대값": v.get("기대값"), "거래수": v.get("거래수")} for k, v in by_window(t).items()}
+            row[hn] = mt
+        res[name] = row
+        log(f"  [보유기간] {name}: " + " · ".join(f"{h} {v.get('기대값')}({v.get('거래수', 0)})" for h, v in row.items()))
+    # 지수 그냥 보유(같은 기간 코스피) 참고
+    try:
+        ix = C.load_index()
+        k = ix[ix["지수코드"].astype(str) == "1001"].set_index("날짜")["종가"].astype(float).sort_index()
+        k = k[(k.index >= start) & (k.index <= end)]
+        res["_코스피_보유"] = {f"{h}일": round(float((k.shift(-h) / k - 1).dropna().mean()), 4) for h in (20, 60, 120, 250)}
+    except Exception:  # noqa: BLE001
+        pass
+    return res
+
+
 def mc_calibration(trades: pd.DataFrame, F: dict, W: dict, n_paths=2000, look=60, hold=20, max_n=20000, seed=11) -> dict:
     """'목표 먼저 도달 확률' 몬테카를로(영상 속 데이 트레이더 스킬 방식) 검증.
     신호마다 직전 60일 일간 수익률을 복원추출해 20일 경로 n_paths개를 만들고, 손절(초기) 전에 목표(진입+2R)에 닿는 비율 = 예측 확률.
@@ -522,12 +634,22 @@ def main():
     ap.add_argument("--start", default="20190603")
     ap.add_argument("--end", default=pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y%m%d"))
     ap.add_argument("--out", default="results/lab")
+    ap.add_argument("--horizon-only", action="store_true", help="보유 기간별 비교만 돌려 기존 summary.json 에 추가")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     W = load(a.start, a.end)
     F = features(W)
     SG = signals(F, W)
+    if a.horizon_only:
+        hz = horizon_compare(SG, F, W, a.start, a.end)
+        sp = out / "summary.json"
+        summ = json.loads(sp.read_text(encoding="utf-8")) if sp.exists() else {"기간": [a.start, a.end], "기법": {}}
+        summ["보유기간비교"] = hz
+        sp.write_text(json.dumps(summ, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+        log(f"[코스피 그냥 보유 평균] {json.dumps(hz.get('_코스피_보유'), ensure_ascii=False)}")
+        log("[보유기간 비교 완료]")
+        return
     res, all_trades = {}, []
     for name, vars_ in SG.items():
         tr = {}
