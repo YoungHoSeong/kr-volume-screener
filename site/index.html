@@ -126,6 +126,10 @@
   .pp-seg button { border: 0; background: none; color: var(--sub); font: inherit; font-size: 13px; font-weight: 600; padding: 7px 14px; border-radius: 7px; cursor: pointer; }
   .pp-seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
   .pp-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+  .gain { color: var(--up); font-weight: 700; } .loss { color: var(--down); font-weight: 700; }
+  .pill-g, .pill-l { display: inline-block; padding: 2px 8px; border-radius: 999px; font-weight: 700; }
+  .pill-g { color: var(--up); background: color-mix(in srgb, var(--up) 14%, transparent); }
+  .pill-l { color: var(--down); background: color-mix(in srgb, var(--down) 14%, transparent); }
   .card .lead { font-size: 15px; font-weight: 700; line-height: 1.45; margin: 6px 0 4px; }
   .pp-lab { display: block; font-size: 12px; color: var(--sub); }
   .pp-big { font-size: 26px; font-weight: 800; letter-spacing: -0.03em; }
@@ -1487,6 +1491,7 @@ function render() {
     $("list").append(el("h2", "sect", "실전 추적 성과"));
     renderTracking();
     if (DATA.lab || DATA.data_status) { $("list").append(el("h2", "sect", "과거 데이터 검증")); labCards($("list")); }
+    signColor($("list"));
     foot("규칙 기반 모의 매매이며 실제 체결과 다를 수 있습니다. 투자 권유가 아닙니다.");
     return;
   }
@@ -1609,7 +1614,7 @@ function render() {
   if (st.combo) { const ok = (DATA.backtest?.["통과"] || []).map((k) => STRATS.find((x) => x.key === k)?.name); if (ok.length) $("desc").append(el("div", "verdict", `포함 전략: ${ok.join(", ")}`)); }
 
   const s = $("stats"); s.replaceChildren();
-  if (st.backtest) { renderBacktest(s); footer(m); return; }
+  if (st.backtest) { renderBacktest(s); signColor($("list")); footer(m); return; }
   if (st.ai) { renderAI(s, day); footer(m); return; }
   if (st.holding) { renderHoldings(s); $("foot").replaceChildren(el("div", null, "규칙 기반 참고치이며 투자 권유가 아닙니다.")); return; }
   if (st.morning) { renderMorning(s); footer(m); return; }
@@ -2615,6 +2620,15 @@ function renderConditionStudy(l, bt) {
   l.append(k);
 }
 
+// 숫자 칸의 부호로 수익(빨강)·손실(파랑) 색 입히기 — 표 안 +/− 값이 한눈에 보이게
+function signColor(root) {
+  root.querySelectorAll("table.bt td").forEach((td) => {
+    const t = td.textContent.trim();
+    if (/^\+\d/.test(t)) td.classList.add("gain");
+    else if (/^[−-]\d/.test(t)) td.classList.add("loss");
+  });
+}
+
 // 보관 데이터 현황 + 전문가 기법 검증실 결과 (검증 탭 맨 위)
 function labCards(l) {
   const ds = DATA.data_status, lab = DATA.lab;
@@ -2669,7 +2683,10 @@ function labCards(l) {
     if (r6) { all6++; if (r6["기대값"] < 0) neg6++; }
     const tr = el("tr");
     const nmc = el("td"); nmc.append(el("div", null, nm), el("div", "code", mean));
-    tr.append(nmc, el("td", "n", `${won(ex)}`), el("td", "n", r6 ? won(r6["기대값"]) : "-"));
+    const pill = (x) => { const td = el("td", "n"); if (x == null) { td.textContent = "-"; return td; } td.append(el("span", x >= 0 ? "pill-g" : "pill-l", won(x))); return td; };
+    const tone = mean.startsWith("무작위보다 조금") || mean === "통함" ? "var(--up)" : mean.startsWith("무작위보다 못") ? "var(--down)" : null;
+    if (tone) { nmc.lastChild.style.color = tone; nmc.lastChild.style.fontWeight = "600"; }
+    tr.append(nmc, pill(ex), pill(r6 ? r6["기대값"] : null));
     tb.append(tr);
   }
   k.append(tb);
