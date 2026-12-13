@@ -57,6 +57,7 @@ jobs:
           if git rev-parse --verify origin/data-cache >/dev/null 2>&1; then git worktree add cache origin/data-cache; else mkdir -p cache; fi
 
       - name: Run backtest
+        timeout-minutes: 320          # 잡 한도 전에 끊어 체크포인트를 저장할 시간을 남김 (다음 실행이 이어서 계산)
         shell: bash
         env:
           KRX_ID: ${{ secrets.KRX_ID }}
@@ -80,9 +81,9 @@ jobs:
           cd cache
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A krx 2>/dev/null || true
+          git add -A krx btsig 2>/dev/null || true
           git diff --cached --quiet && { echo "새 데이터 없음"; exit 0; }
-          git commit -qm "krx cache (backtest)"
+          git commit -qm "krx cache + signal checkpoint (backtest)"
           for i in 1 2 3; do git push origin HEAD:data-cache && break; git fetch origin data-cache && git rebase origin/data-cache; done
 
       - name: Save encrypted results

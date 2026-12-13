@@ -20,8 +20,11 @@
 from __future__ import annotations
 
 import argparse
+import warnings
 import json
 import os
+
+warnings.filterwarnings("ignore", category=RuntimeWarning)   # 0으로 나눔 경고 수십만 줄이 로그·속도를 잡아먹음
 import sys
 import time
 from datetime import datetime, timedelta
@@ -172,6 +175,54 @@ def adjusted_histories(panel: pd.DataFrame) -> dict[str, pd.DataFrame]:
 # ─────────────────────────────────────────────────────────────
 # 신호 재현 (screener.run 과 같은 조건)
 # ─────────────────────────────────────────────────────────────
+class _SigCheckpoint:
+    """백테스트 신호 체크포인트 (cache/btsig/<규칙 지문>.enc, data-cache 브랜치에 암호화 보관).
+    규칙 지문 = 신호를 만드는 코드 파일들의 해시. 코드가 바뀌면 새 지문이라 옛 신호를 쓰지 않는다."""
+
+    FILES = ("backtest.py", "screener.py", "expert_rules.py", "patterns.py", "levels.py", "groups.py", "fundamentals.py")
+
+    def __init__(self):
+        import hashlib
+        h = hashlib.sha256()
+        for f in self.FILES:
+            p = Path(__file__).with_name(f)
+            if p.exists():
+                h.update(p.read_bytes())
+        self.key = h.hexdigest()[:12]
+        self.path = Path("cache") / "btsig" / f"{self.key}.enc"
+        self.data: dict = {}
+        self.dirty = False
+        self.on = Path("cache").is_dir() and bool(os.getenv("DASHBOARD_PASSWORD"))
+
+    def load(self) -> dict:
+        if not self.on or not self.path.exists():
+            return {}
+        try:
+            import gzip, pickle
+            import vault
+            raw = vault.decrypt(json.loads(self.path.read_text(encoding="utf-8")), os.environ["DASHBOARD_PASSWORD"])
+            self.data = pickle.loads(gzip.decompress(raw))
+        except Exception as e:  # noqa: BLE001
+            log(f"  신호 체크포인트 읽기 실패 {type(e).__name__}")
+            self.data = {}
+        return self.data
+
+    def add(self, d: str, rows: list) -> None:
+        if self.on:
+            self.data[d] = rows
+            self.dirty = True
+
+    def flush(self) -> None:
+        if not (self.on and self.dirty):
+            return
+        import gzip, pickle
+        import vault
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        raw = gzip.compress(pickle.dumps(self.data, protocol=4), compresslevel=6, mtime=0)
+        self.path.write_text(json.dumps(vault.encrypt(raw, os.environ["DASHBOARD_PASSWORD"])), encoding="utf-8")
+        self.dirty = False
+
+
 def signals_for_day(d: str, day: pd.DataFrame, hist: dict, flows: dict, fdays: list[str], cfg: S.Config,
                     names: dict) -> list[dict]:
     ts = pd.Timestamp(d)
@@ -1237,12 +1288,23 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, sta
 
     sigs = []
     t0 = time.time()
+    ck = _SigCheckpoint()                         # 날짜별 신호를 암호화 보관 → 시간 한도로 끊겨도 다음 실행이 이어서 계산
+    done = ck.load()
+    if done:
+        log(f"  저장된 신호 {len(done)}일치 재사용 (규칙 지문 {ck.key})")
     for i, d in enumerate(test_days):
         if d not in day_rows:
             continue
-        sigs += signals_for_day(d, day_rows[d], hist, flows, flow_days, cfg, names)
+        if d in done:
+            sigs += done[d]
+            continue
+        day_sig = signals_for_day(d, day_rows[d], hist, flows, flow_days, cfg, names)
+        sigs += day_sig
+        ck.add(d, day_sig)
         if i % 25 == 0:
             log(f"  신호 {i + 1}/{len(test_days)} 누적 {len(sigs)} ({time.time() - t0:.0f}s)")
+            ck.flush()
+    ck.flush()
     sig = pd.DataFrame(sigs)
     log(f"[3] 원신호 {len(sig)}")
     if sig.empty:
