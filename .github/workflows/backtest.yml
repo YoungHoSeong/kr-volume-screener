@@ -92,7 +92,8 @@ jobs:
           git add -A btsig 2>/dev/null || true
           git diff --cached --quiet && { echo "새 신호 없음"; exit 0; }
           git commit -qm "backtest signals ${{ matrix.year }}"
-          for i in 1 2 3 4 5 6; do git push origin HEAD:data-cache && exit 0; sleep $((RANDOM % 20 + 5)); git fetch origin data-cache && git rebase origin/data-cache; done
+          git reset -q --hard HEAD && git clean -qfd        # 신호 조각만 올림 (시세 보관 변경분은 버려 리베이스 충돌 방지)
+          for i in 1 2 3 4 5 6 7 8; do git push -q origin HEAD:data-cache && exit 0; sleep $((RANDOM % 25 + 5)); git fetch -q origin data-cache && git rebase -q origin/data-cache; done
           exit 1
 
   backtest:
