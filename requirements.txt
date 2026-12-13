@@ -4,3 +4,4 @@ pandas
 pykrx>=1.2.10
 requests
 yfinance>=0.2.40
+scikit-learn>=1.4
