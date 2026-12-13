@@ -26,6 +26,9 @@
               하락장 연기금 매집. 같은 하락장의 무작위 진입(하락장_기준선)과 비교
   박스권하단 : 상승 박스(60일 폭 12~40%, 저점 상승·50일선 상승) 하단 25% 안에서 반등한 날 매수,
               손절 = 20일 저점 −2%, 목표 = 박스 상단 −2% (전용 청산, 최대 30일)
+  박스권하단(2B) : 박스 하단을 장중에 깨고 종가로 되찾은 날 (스페란데오·래쉬키의 2B/터틀수프)
+  코너스RSI2 : 200일선 위 종목의 2일 RSI 10(또는 5) 미만 과매도 → 5일선 위 마감 다음날 매도 (손절 없음, 최대 10일)
+  홀리그레일 : 강한 추세에서 20일선 첫 눌림 → 전날 고점 돌파 매수 (래쉬키, ADX 대신 20일선 기울기로 근사)
   ※ 숏커버링은 공매도 전면 금지 기간(2023-11-06 ~ 2025-03-30)을 뺀다
 
 청산(모든 기법 공통, 우리 단기 운영 규칙과 같은 뼈대):
@@ -323,6 +326,21 @@ def signals(F: dict, W: dict) -> dict[str, dict[str, pd.DataFrame]]:
     add("박스권하단", "상승박스 하단 반등", box)
     add("박스권하단", "상승박스 하단 반등·손익비 2 이상", box & rr_ok)
     add("박스권하단", "상승박스 하단 반등·손익비 2 이상·거래량 줄어든 눌림", box & rr_ok & (F["v10"] < F["v50"]))
+    # 전문가 박스·눌림 기법 추가
+    #   2B / 터틀수프(Victor Sperandeo, Linda Raschke): 박스 하단을 장중에 깼다가 종가로 되찾은 날 = 실패한 이탈 → 반대 방향
+    prev_lo20 = F["l"].rolling(20).min().shift(1)
+    two_b = (F["l"] < prev_lo20) & (c > prev_lo20) & (width.shift(1) >= 0.12) & (width.shift(1) <= 0.40)
+    add("박스권하단", "하단 이탈 후 종가 복귀(2B·터틀수프)", two_b)
+    #   래리 코너스 RSI(2): 200일선 위 장기 상승 종목이 2일 RSI 10 아래로 과매도 → 5일선 위 마감 때 청산(전용 청산)
+    d1 = c.diff()
+    up_, dn_ = d1.clip(lower=0), (-d1).clip(lower=0)
+    rsi2 = 100 - 100 / (1 + up_.ewm(alpha=1 / 2, adjust=False).mean() / dn_.ewm(alpha=1 / 2, adjust=False).mean().replace(0, np.nan))
+    add("코너스RSI2", "200일선 위·RSI(2)<10", (c > F["ma200"]) & (rsi2 < 10))
+    add("코너스RSI2", "200일선 위·RSI(2)<5", (c > F["ma200"]) & (rsi2 < 5))
+    #   린다 래쉬키 '홀리 그레일'(근사): 강한 추세(20일선 20일 기울기 +8% 이상)에서 20일선까지 첫 눌림 → 전날 고점 돌파 때 매수
+    strong = F["ma20"] / F["ma20"].shift(20) - 1 >= 0.08
+    touch = (F["l"] <= F["ma20"] * 1.01) & (c >= F["ma20"] * 0.98)
+    add("홀리그레일", "강한 추세 20일선 눌림 후 전날 고점 돌파", strong.shift(1) & touch.shift(1) & (F["h"] > F["h"].shift(1)) & (c > F["ma20"]))
     # ── 하락장 전용 후보 (지수 하락장 = 종가 < 60일선 이고 20일선 < 60일선, regime.py 와 같은 정의) ──
     #   하락장에서만 신호를 내고, 같은 하락장의 무작위 진입과 비교한다.
     down = _down_days(c.index)
@@ -528,6 +546,34 @@ def simulate_box(mask: pd.DataFrame, F: dict, W: dict, start: str, end: str, hol
             x, why = cl[k, j], "기간만료"
         out.append((idx[i], mask.columns[j], e, stop, x / e - 1 - COST, (x / e - 1 - COST) / ((e - stop) / e), k - i, why))
         busy[j] = k
+    return pd.DataFrame(out, columns=["신호일", "종목코드", "진입가", "손절가", "수익률", "R", "보유일", "청산"])
+
+
+def simulate_ma_exit(mask: pd.DataFrame, F: dict, W: dict, start: str, end: str, ma=5, hold=10) -> pd.DataFrame:
+    """코너스식 청산: 손절 없이, 종가가 ma일선 위로 마감한 다음날 시가에 매도 (최대 hold일)"""
+    o, cl = W["시가"].to_numpy(float), F["c"].to_numpy(float)
+    m_ = F["c"].rolling(ma).mean().to_numpy(float)
+    idx = mask.index
+    mm = mask.loc[(idx >= start) & (idx <= end)]
+    rows, cols = np.nonzero(mm.to_numpy())
+    off = idx.get_loc(mm.index[0]) if len(mm) else 0
+    T = len(idx)
+    out, busy = [], {}
+    for r, j in sorted(zip(rows, cols)):
+        i = r + off
+        if busy.get(j, -1) >= i or i + 2 >= T:
+            continue
+        e = o[i + 1, j]
+        if not np.isfinite(e) or e <= 0:
+            continue
+        k = i + 1
+        while k < min(T - 1, i + 1 + hold) and not (np.isfinite(m_[k, j]) and cl[k, j] > m_[k, j]):
+            k += 1
+        if k >= T - 1:
+            continue
+        x = o[k + 1, j] if np.isfinite(o[k + 1, j]) else cl[k, j]
+        out.append((idx[i], mask.columns[j], e, np.nan, x / e - 1 - COST, x / e - 1 - COST, k + 1 - i, "5일선 위"))
+        busy[j] = k + 1
     return pd.DataFrame(out, columns=["신호일", "종목코드", "진입가", "손절가", "수익률", "R", "보유일", "청산"])
 
 
@@ -787,6 +833,12 @@ def main():
     for name, vars_ in SG.items():
         tr = {}
         for var, m in vars_.items():
+            if name == "코너스RSI2":                      # 코너스 전용 청산: 5일선 위 마감 → 다음날 매도
+                t = simulate_ma_exit(m, F, W, a.start, a.end)
+                t["기법"], t["변형"] = name, f"{var}·5일선 위 청산"
+                tr[f"{var}·5일선 위 청산"] = t
+                all_trades.append(t)
+                continue
             if name == "박스권하단":                      # 박스 전용 청산: 하단 이탈 손절 / 상단 목표
                 t = simulate_box(m, F, W, a.start, a.end)
                 t["기법"], t["변형"] = name, f"{var}·박스 상단 목표"
