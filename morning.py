@@ -454,6 +454,11 @@ def main():
     tg = telegram_text(out)
     if tg:                                         # 장 시작 전 푸시 (텔레그램 비밀값이 있을 때만 워크플로가 보냄, 로그에 내용 안 남김)
         Path("/tmp/morning_telegram.txt").write_text(tg, encoding="utf-8")
+    try:
+        import provenance as PV
+        out["_meta"] = PV.meta("morning", str(out.get("기준일") or out["작성일"]))   # 숫자의 출처(기준일·규칙 버전·코드)
+    except Exception:  # noqa: BLE001
+        pass
     txt = json.dumps(out, ensure_ascii=False, indent=1, default=str)
     (d / f"{out['작성일']}.json").write_text(txt, encoding="utf-8")
     (d / "latest.json").write_text(txt, encoding="utf-8")

@@ -1346,6 +1346,11 @@ STRATEGIES = {
 def _write(out_dir: Path, d: str, cfg: Config, passed, excluded, cal_flags, others: dict | None = None,
            sectors: list | None = None, regimes: dict | None = None) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        import provenance as PV
+        PV.write(out_dir, "screener", d)
+    except Exception:  # noqa: BLE001
+        pass
     others = {k: ([], {}) for k in STRATEGIES if k != "surge"} | (others or {})
     pd.DataFrame(sectors or []).to_csv(out_dir / "sectors.csv", index=False, encoding="utf-8-sig")
     def strip(rs):

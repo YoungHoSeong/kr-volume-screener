@@ -432,7 +432,7 @@ def mc_calibration(trades: pd.DataFrame, F: dict, W: dict, n_paths=2000, look=60
         dn = np.where(ll <= stop)[0]
         u, dd = (up[0] if len(up) else 10 ** 9), (dn[0] if len(dn) else 10 ** 9)
         actual = 1 if u < dd else 0 if dd <= u and dd < 10 ** 9 else np.nan   # 20일 안에 둘 다 안 닿으면 제외
-        out = {"actual": actual}
+        out = {"신호일": d, "종목코드": code, "진입가": e, "손절가": stop, "목표가": tgt, "actual": actual}
         for nm, rr in (("추세포함", r), ("추세제거", r - r.mean())):
             sim = rng.choice(rr, size=(n_paths, hold), replace=True)
             path = e * np.exp(np.cumsum(sim, axis=1))
@@ -459,6 +459,7 @@ def mc_calibration(trades: pd.DataFrame, F: dict, W: dict, n_paths=2000, look=60
         }
     base = df["actual"].mean() if len(df) else np.nan
     res["기준(항상 평균 비율로 예측)브라이어"] = round(float(((base - df["actual"]) ** 2).mean()), 4) if len(df) else None
+    res["_cases"] = df
     return res
 
 
@@ -562,8 +563,11 @@ def main():
     dist = distribution_study(F, W, a.start, a.end)
     log(f"[설거지 필터] {json.dumps(dist, ensure_ascii=False)}")
     mc = mc_calibration(tall, F, W)
+    mc.pop("_cases").to_csv(out / "mc_cases.csv.gz", index=False, compression="gzip")   # 사례별 예측·실제 (LLM이 '비슷한 과거 사례' 근거로 인용)
     log(f"[확률 대조] {json.dumps(mc, ensure_ascii=False)}")
+    import provenance as PV
     summary = {
+        "_meta": PV.meta("lab", a.end, start=a.start),
         "기간": [a.start, a.end], "비용": COST, "수정주가대조": W["수정검사"], "본전손절비교": be_cmp, "설거지필터": dist, "목표먼저확률_대조": mc,
         "설명": {
             "기대값": "거래 한 번당 평균 수익률(비용 차감). 승률 × 평균이익 − 패률 × 평균손실과 같다",
