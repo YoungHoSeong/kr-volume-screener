@@ -156,7 +156,9 @@ def main():
             paper["장부"] = json.loads(read_csv(lp).to_json(orient="records", force_ascii=False))
     mp = RESULTS / "morning" / "latest.json"
     morning = json.loads(mp.read_text(encoding="utf-8")) if mp.exists() else None
-    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "morning": morning, "tracking": tracking, "paper": paper,
+    lab = json.loads((RESULTS / "lab" / "summary.json").read_text(encoding="utf-8")) if (RESULTS / "lab" / "summary.json").exists() else None
+    data_status = json.loads((RESULTS / "data_status.json").read_text(encoding="utf-8")) if (RESULTS / "data_status.json").exists() else None
+    (SITE / "data.json").write_text(json.dumps({"generated": kst, "days": days, "backtest": backtest, "lab": lab, "data_status": data_status, "morning": morning, "tracking": tracking, "paper": paper,
                                                 "gh_token": gh_token, "tickers": tickers, "my_seed": my_seed,
                                                 "매수패턴": list(RG.BUY_PATTERNS), "국면대응": RG.PLAYBOOK_TEXT},
                                                ensure_ascii=False), encoding="utf-8")

@@ -42,5 +42,5 @@ def meta(kind: str, as_of: str, **params) -> dict:
 def write(out_dir: Path, kind: str, as_of: str, **params) -> dict:
     m = meta(kind, as_of, **params)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "meta.json").write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
+    (out_dir / "provenance.json").write_text(json.dumps(m, ensure_ascii=False, indent=1), encoding="utf-8")
     return m

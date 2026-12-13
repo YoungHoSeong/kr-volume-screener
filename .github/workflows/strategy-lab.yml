@@ -35,6 +35,10 @@ jobs:
         run: |
           git fetch origin data-cache
           git worktree add cache origin/data-cache
+      - name: Data status (aggregates only)
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: python krx_stats.py --json results/data_status.json
       - name: Run lab
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
