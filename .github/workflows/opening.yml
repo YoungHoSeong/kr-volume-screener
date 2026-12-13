@@ -1,0 +1,69 @@
+name: opening-range
+
+# 평일 9:30 첫 30분 돌파 관찰 (미장 강세 업종 + 스크리너 후보) → 텔레그램 + 대시보드 AI 브리핑. 로그엔 개수만.
+on:
+  schedule:
+    - cron: "5 0 * * 1-5"      # 09:05 KST 시작 → 09:30 까지 대기 (GitHub 스케줄 지연 흡수)
+  workflow_dispatch:
+    inputs:
+      wait:
+        description: "대기할 시각 (KST HH:MM, 비우면 바로)"
+        default: "09:30"
+      dry:
+        description: "점검만 (저장·알림 없음)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: opening-range
+  cancel-in-progress: false
+
+jobs:
+  opening:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Restore encrypted results
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: python vault.py unpack results.enc results
+      - name: Opening range
+        env:
+          TZ: Asia/Seoul
+          WAIT: ${{ github.event_name == 'schedule' && '09:30' || inputs.wait }}
+          DRY: ${{ inputs.dry && '--dry' || '' }}
+        run: |
+          W=""; [ -n "$WAIT" ] && W="--wait $WAIT"
+          python opening.py $W $DRY
+      - name: Telegram push
+        if: ${{ !inputs.dry }}
+        continue-on-error: true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          [ -z "$TELEGRAM_BOT_TOKEN" ] && { echo "텔레그램 비밀값 없음 — 생략"; exit 0; }
+          [ -f /tmp/opening_telegram.txt ] || exit 0
+          curl -s -o /dev/null -w "telegram %{http_code}\n" -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text@/tmp/opening_telegram.txt"
+      - name: Save encrypted results
+        if: ${{ !inputs.dry }}
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          bash save_results.sh "opening: $(TZ=Asia/Seoul date +%Y%m%d)"
+      - name: Redeploy dashboard
+        if: ${{ !inputs.dry }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run site.yml --ref main
