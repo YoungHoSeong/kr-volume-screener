@@ -39,7 +39,8 @@ jobs:
       - name: Save encrypted results
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
-        run: bash save_results.sh "today-pick: $(date +%Y%m%d)"
+        run: |
+          bash save_results.sh "today-pick: $(date +%Y%m%d)"
       - name: Redeploy dashboard
         env:
           GH_TOKEN: ${{ github.token }}
