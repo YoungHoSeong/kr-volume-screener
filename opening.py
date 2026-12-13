@@ -209,6 +209,12 @@ def main():
             log(f"  {hh:02d}:{mm:02d} 까지 대기 {int((t - now).total_seconds())}초")
             time.sleep((t - now).total_seconds())
     now = datetime.now(KST)
+    oj = RESULTS / "morning" / "opening.json"
+    if not dry and "--force" not in args and oj.exists() and \
+            json.loads(oj.read_text(encoding="utf-8")).get("작성시각", "")[:10] == now.strftime("%Y-%m-%d"):
+        log("  오늘 이미 실행됨 — 생략 (--force 로 다시)")
+        Path("/tmp/opening_telegram.txt").unlink(missing_ok=True)
+        return
     day = latest_day_dir()
     if day is None:
         raise SystemExit("results/ 없음")
