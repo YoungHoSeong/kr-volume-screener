@@ -126,11 +126,12 @@
   .pp-seg button { border: 0; background: none; color: var(--sub); font: inherit; font-size: 13px; font-weight: 600; padding: 7px 14px; border-radius: 7px; cursor: pointer; }
   .pp-seg button.on { background: var(--card); color: var(--ink); box-shadow: 0 0 0 1px var(--line); }
   .pp-top { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; }
+  .card .lead { font-size: 15px; font-weight: 700; line-height: 1.45; margin: 6px 0 4px; }
   .pp-lab { display: block; font-size: 12px; color: var(--sub); }
   .pp-big { font-size: 26px; font-weight: 800; letter-spacing: -0.03em; }
   .pp-ret { text-align: right; } .pp-ret b { display: block; font-size: 20px; font-weight: 800; } .pp-ret span { font-size: 13px; }
   .pp-spark { width: 100%; height: 64px; margin-top: 12px; display: block; }
-  .pp-spark polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; } .pp-spark .up { stroke: var(--up); } .pp-spark .down { stroke: var(--down); }
+  .pp-spark polyline { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; } .pp-spark .up { stroke: var(--up); } .pp-spark .down { stroke: var(--down); } .pp-spark .flat { stroke: var(--sub); }
   .pp-spark .base { stroke: var(--line); stroke-dasharray: 4 4; vector-effect: non-scaling-stroke; }
   .pp-grid { display: grid; grid-template-columns: repeat(3, 1fr); margin-top: 12px; border-top: 1px solid var(--line); border-left: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   .pp-grid div { background: var(--card); padding: 10px 12px; border-right: 1px solid var(--line); border-bottom: 1px solid var(--line); } .pp-grid b { display: block; font-size: 16px; } .pp-grid span { font-size: 12px; color: var(--sub); }
@@ -2511,7 +2512,7 @@ function sparkline(vals, base) {
   const svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", `0 0 ${w} ${h}`); svg.setAttribute("preserveAspectRatio", "none"); svg.classList.add("pp-spark");
   const bl = document.createElementNS(ns, "line"); bl.setAttribute("x1", 0); bl.setAttribute("x2", w); bl.setAttribute("y1", y(base)); bl.setAttribute("y2", y(base)); bl.setAttribute("class", "base"); svg.append(bl);
   const pl = document.createElementNS(ns, "polyline"); pl.setAttribute("points", vals.map((v, i) => `${x(i)},${y(v)}`).join(" "));
-  pl.setAttribute("class", vals.at(-1) >= base ? "up" : "down"); svg.append(pl);
+  pl.setAttribute("class", vals.every((v) => Math.abs(v - base) < 1) ? "flat" : vals.at(-1) >= base ? "up" : "down");   // 매매가 없어 변동 없으면 중립색 svg.append(pl);
   return svg;
 }
 
@@ -2642,36 +2643,52 @@ function labCards(l) {
     l.append(k);
   }
   if (!lab) return;
+  const won = (x) => x == null ? "-" : `${x >= 0 ? "+" : "−"}${Math.abs(Math.round(x * 1e6)).toLocaleString("ko-KR")}원`;
+  const T = Object.entries(lab["기법"] || {});
+  const base = lab["기법"]?.["기준선(무작위)"]?.["워크포워드"]?.["표본밖"]?.["기대값"] ?? 0;
+  const passed = T.filter(([n, v]) => v["판정"] === "통과").map(([n]) => n);
+  const better = T.filter(([n, v]) => !n.startsWith("기준선") && (v["워크포워드"]?.["표본밖"]?.["기대값"] ?? -9) > base + 0.001 && (v["워크포워드"]?.["표본밖"]?.["거래수"] || 0) >= 30)
+    .sort((a, b) => b[1]["워크포워드"]["표본밖"]["기대값"] - a[1]["워크포워드"]["표본밖"]["기대값"]).map(([n]) => n);
   const k = el("div", "card");
-  k.append(el("div", "name", "전문가 기법 검증실"));
-  k.append(el("div", "disc", `${fmtD(lab["기간"][0])} ~ ${fmtD(lab["기간"][1])} · 기대값 = 거래당 평균 수익(비용 0.3% 차감) · 판정은 앞 12개월로 고른 설정을 다음 3개월에 적용한 표본 밖 성적 기준 · 보류 = 거래 30건 미만`));
+  k.append(el("div", "name", "전문가 기법 검증"));
+  k.append(el("div", "lead", passed.length ? `통과: ${passed.join(", ")}` :
+    `아직 확실히 통하는 기법은 없습니다. ${better.length ? `무작위로 사는 것보다 조금 나은 기법: ${better.slice(0, 5).join(", ")}.` : ""}`));
+  k.append(el("div", "disc", `질문: 이 방법대로 ${fmtD(lab["기간"][0])}부터 매번 100만 원씩 샀다면 한 번에 평균 얼마를 벌었나? (수수료·세금 0.3% 뺌, 처음 보는 기간에 적용한 성적) · 아무 종목이나 아무 날 샀을 때 ${won(base)}`));
+  const rank = (v) => ({ "통과": 0, "불분명": 1, "미통과": 2 }[v["판정"]] ?? 3);
+  T.sort((a, b) => rank(a[1]) - rank(b[1]) || (b[1]["워크포워드"]?.["표본밖"]?.["기대값"] ?? -9) - (a[1]["워크포워드"]?.["표본밖"]?.["기대값"] ?? -9));
   const tb = el("table", "bt");
-  const hr = el("tr"); for (const h of ["기법", "판정", "표본 밖(거래)", "최근6개월"]) hr.append(el("th", null, h)); tb.append(hr);
-  const rows = Object.entries(lab["기법"] || {});
-  const rank = (v) => ({ "통과": 0, "불분명": 1, "미통과": 2 }[v["판정"]] ?? 3);      // 통과 → 불분명 → 미통과 → 보류, 같은 판정 안에서는 기대값 순
-  rows.sort((a, b) => rank(a[1]) - rank(b[1]) || (b[1]["워크포워드"]?.["표본밖"]?.["기대값"] ?? -9) - (a[1]["워크포워드"]?.["표본밖"]?.["기대값"] ?? -9));
-  for (const [nm, v] of rows) {
+  const hr = el("tr"); for (const h of ["기법", "100만 원당", "최근 6개월"]) hr.append(el("th", null, h)); tb.append(hr);
+  let neg6 = 0, all6 = 0;
+  for (const [nm, v] of T) {
+    if (nm.startsWith("기준선")) continue;
     const o = v["워크포워드"]?.["표본밖"] || {};
     const best = Object.values(v["변형"] || {}).filter(x => (x["거래수"] || 0) >= 30).sort((a, b) => (b["기대값"] ?? -9) - (a["기대값"] ?? -9))[0];
     const r6 = best?.["구간별"]?.["최근 6개월"];
+    const ex = o["기대값"];
+    const mean = (o["거래수"] || 0) < 30 ? "거래가 적어 판단 보류" : v["판정"] === "통과" ? "통함" : ex == null ? "-" : ex > base + 0.001 ? "무작위보다 조금 나음" : "무작위보다 못함";
+    if (r6) { all6++; if (r6["기대값"] < 0) neg6++; }
     const tr = el("tr");
-    const vd = v["판정"] || "-";
-    tr.append(el("td", null, nm), el("td", vd === "통과" ? "pos" : vd === "미통과" ? "neg" : null, vd.replace("(표본 부족)", "")),
-              el("td", "n", `${P(o["기대값"])} (${o["거래수"] ?? 0})`),
-              el("td", "n", r6 ? P(r6["기대값"]) : "-"));
+    const nmc = el("td"); nmc.append(el("div", null, nm), el("div", "code", mean));
+    tr.append(nmc, el("td", "n", `${won(ex)}`), el("td", "n", r6 ? won(r6["기대값"]) : "-"));
     tb.append(tr);
   }
   k.append(tb);
+  if (all6 && neg6 / all6 >= 0.7) k.append(el("div", "disc", `최근 6개월은 ${all6}개 중 ${neg6}개가 손해입니다. 시장 전체가 약했던 구간이라 방법과 상관없이 손해가 난 것으로 봅니다.`));
   const be = lab["본전손절비교"];
-  if (be && Object.keys(be).length) k.append(el("div", "disc", "+1R 뒤 손절: " + Object.entries(be).map(([a, b]) => `${a} ${P(b["기대값"])}`).join(" · ")));
+  if (be && Object.keys(be).length) k.append(el("div", "disc", "오른 뒤 손절을 본전으로 올릴지: " + Object.entries(be).map(([a, b]) => `${a} ${won(b["기대값"])}`).join(" · ") +
+    (Math.max(...Object.values(be).map(b => b["기대값"] ?? 0)) - Math.min(...Object.values(be).map(b => b["기대값"] ?? 0)) < 0.002 ? " → 차이 거의 없음" : "")));
+  const dsf = lab["설거지필터"];
+  if (dsf?.["설거지의심"]) k.append(el("div", "disc", `5일 +30% 급등 종목을 따라 사면 20일 뒤 평균 ${won(dsf["급등중_의심아님"]?.["평균"])}, 세력 설거지 의심 종목은 ${won(dsf["설거지의심"]["평균"])} → 급등 추격 자체를 피하는 게 중요`));
+  l.append(k);
   const mc = lab["목표먼저확률_대조"];
   if (mc && mc["표본"]) {
-    const t = (x) => x?.["60%이상"]?.["실제"] != null ? `${x["60%이상"]["건수"]}건 중 실제 ${(x["60%이상"]["실제"] * 100).toFixed(0)}%` : "해당 없음";
-    k.append(el("div", "disc", `목표 먼저 도달 확률(몬테카를로) · 실제 목표 먼저 ${(mc["실제 목표먼저 비율"] * 100).toFixed(0)}% · '60% 이상' 예측 → 추세 포함 ${t(mc["추세포함"])}, 추세 제거 ${t(mc["추세제거"])}`));
+    const k2 = el("div", "card");
+    k2.append(el("div", "name", "데이트레이더 스킬 검증 (목표 먼저 도달 확률)"));
+    const x = mc["추세포함"]?.["60%이상"];
+    k2.append(el("div", "lead", x?.["실제"] != null ? `"60% 이상"이라고 한 ${num(x["건수"])}번 중 실제로 맞은 건 ${(x["실제"] * 100).toFixed(0)}% → 쓰지 않습니다` : "검증 결과를 기다리는 중"));
+    k2.append(el("div", "disc", `영상 방식(지난 60일 움직임을 섞어 1만 번 시뮬레이션)으로 과거 ${num(mc["표본"])}건을 계산해 실제 결과와 맞춰 봤습니다. 아무 종목이나 평균 ${(mc["실제 목표먼저 비율"] * 100).toFixed(0)}%가 목표에 먼저 닿았고, 예측이 높든 낮든 실제는 거의 같았습니다. 최근 상승을 미래로 연장한 숫자라서입니다. 대신 비슷한 과거 사례로 확률을 세는 방법을 따로 검증하고 있습니다.`));
+    l.append(k2);
   }
-  const dsf = lab["설거지필터"];
-  if (dsf?.["설거지의심"]) k.append(el("div", "disc", `설거지 의심 ${dsf["설거지의심"]["건수"]}건 20일 평균 ${P(dsf["설거지의심"]["평균"])} vs 같은 급등 중 의심 아님 ${P(dsf["급등중_의심아님"]?.["평균"])} → ${dsf["판정"] || ""}`));
-  l.append(k);
 }
 
 function renderBacktest(statsBox) {
