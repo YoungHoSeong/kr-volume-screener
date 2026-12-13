@@ -1391,6 +1391,10 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, sta
         summary["코스피_국면분포"] = {w: pd.Series([rk.get(d) for d in wd]).value_counts().to_dict() for w, wd in windows.items()}
         summary["국면별_대응"] = {k: (v or "신규 매수 중단") for k, v in REGIME_PLAYBOOK.items()}
         log(f"  코스피 고점 {peak} {kc.max():,.0f}")
+        only = [x.strip() for x in os.getenv("BT_SCENARIOS", "").split(",") if x.strip()]
+        if only:                                        # 긴 기간은 시나리오를 골라 돌려 시간 한도를 넘지 않게
+            scen = [x for x in scen if x[0].split()[0] in only]
+            log(f"  시나리오 {len(scen)}개만: {', '.join(x[0] for x in scen)}")
         summary["포트폴리오_비교"] = {}
         for wname, wdays in windows.items():
             summary["포트폴리오_비교"][wname] = {}

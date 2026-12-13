@@ -13,6 +13,9 @@ on:
       start:
         description: "평가 시작일 YYYYMMDD (주면 days 대신 사용, 예: 20190603 = 약 7년)"
         required: false
+      scenarios:
+        description: "돌릴 시나리오 번호만 (쉼표, 예: 1,16,33). 비우면 전부"
+        required: false
       reanalyze:
         description: "시세 재수집 없이 저장된 신호로 조건 검증만 재계산"
         type: boolean
@@ -60,6 +63,7 @@ jobs:
           KRX_PW: ${{ secrets.KRX_PW }}
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          BT_SCENARIOS: ${{ inputs.scenarios }}
           TZ: Asia/Seoul
         run: |
           set -o pipefail
