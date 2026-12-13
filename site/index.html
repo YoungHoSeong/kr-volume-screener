@@ -2442,7 +2442,14 @@ function horizonTable(x, base, opt = {}) {
     tr.append(el("td", cls(x[`${n}추세`]), x[`${n}추세`] || "-"));
     tr.append(el("td", "n up", tg ? `${num(tg)}\n${pc(tg)}${q ? "\n" + W(q * (tg - PB)) : ""}` : "-"));
     tr.append(el("td", `n ${opt.hold && st >= HB ? "up" : "down"}`, st ? `${num(st)}\n${pc(st)}${q ? "\n" + W(q * (st - PB)) : ""}` : "-"));
-    tr.append(el("td", "n", opt.hold && HB && st >= HB ? "손실 없음" : x[`${n}_손익비`] != null ? `${x[`${n}_손익비`]}:1` : "-"));
+    // 보유 종목 손익비: 화면에 쓴 손절(올린 손절 포함)·목표로 다시 계산. 들고 갈지 판단은 '지금 가격' 기준, 괄호는 매수가 기준
+    let rrTxt = x[`${n}_손익비`] != null ? `${x[`${n}_손익비`]}:1` : "-";
+    if (opt.hold) {
+      const C = Number(x["종가"]) || 0, f = (e) => (tg && st && e > st && tg > e) ? ((tg - e) / (e - st)).toFixed(1) + ":1" : null;
+      rrTxt = !tg || !st || !C ? "-" : C <= st ? "손절선 아래" : C >= tg ? "목표 도달"
+        : `지금 ${f(C)}` + (HB && st >= HB ? "\n손실 없음" : HB && f(HB) ? `\n매수가 ${f(HB)}` : "");
+    }
+    tr.append(el("td", "n", rrTxt));
     tb.append(tr);
   }
   { // 같은 가격 축에서 기간별 손절~목표 범위 (보유: 매수가 기준, 후보: 진입가 기준)
