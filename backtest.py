@@ -23,6 +23,7 @@ import argparse
 import warnings
 import json
 import os
+import re
 
 warnings.filterwarnings("ignore", category=RuntimeWarning)   # 0으로 나눔 경고 수십만 줄이 로그·속도를 잡아먹음
 import sys
@@ -179,6 +180,7 @@ class _SigCheckpoint:
     """백테스트 신호 체크포인트 (cache/btsig/<규칙 지문>.enc, data-cache 브랜치에 암호화 보관).
     규칙 지문 = 신호를 만드는 코드 파일들의 해시. 코드가 바뀌면 새 지문이라 옛 신호를 쓰지 않는다."""
 
+    LEGACY: dict = {"90f15440648b": "3decbce29654"}   # 새 지문 → 같은 신호 코드의 옛 지문 (지문 계산 방식 변경 전 체크포인트 재사용)
     FILES = ("backtest.py", "screener.py", "expert_rules.py", "patterns.py", "levels.py", "groups.py", "fundamentals.py")
 
     def __init__(self):
@@ -187,8 +189,13 @@ class _SigCheckpoint:
         for f in self.FILES:
             p = Path(__file__).with_name(f)
             if p.exists():
-                h.update(p.read_bytes())
+                b = p.read_bytes()
+                if f == "backtest.py":                      # 계좌 시뮬레이션(청산 규칙)은 신호와 무관 → 지문에서 뺀다
+                    b = re.sub(rb"\ndef portfolio_sim\(.*?(?=\ndef )", b"\n", b, flags=re.S)
+                    b = re.sub(rb"\n[^\n]*LEGACY: dict[^\n]*", b"", b)
+                h.update(b)
         self.key = h.hexdigest()[:12]
+        self.key = self.LEGACY.get(self.key, self.key)
         self.dir = Path("cache") / "btsig" / self.key
         self.path = self.dir / f"{os.getenv('BT_SHARD', 'main')}.enc"      # 병렬 잡마다 자기 조각 파일
         self.data: dict = {}
@@ -577,6 +584,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                   us_prio: bool = False, entry_close: bool = False, candle: str | None = None,
                   turn_try: bool = False, us_crash: bool = False, no_oversold: bool = False,
                   sup_stop: bool = False, fin: str | None = None,
+                  trail_ma: int = 10, profit_ma: int | None = None,
                   capital: float = 10_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -810,13 +818,16 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                         p["손절"] = max(p["손절"], lo * 0.995) if lo * 0.995 < p["매수가"] else p["손절"]
                     p["보유일"] += 1
                     h = hist[t]; k = h.index.get_loc(pd.Timestamp(d))
-                    ma10 = float(h["종가"].iloc[max(0, k - 9):k + 1].mean())
+                    ma10 = float(h["종가"].iloc[max(0, k - trail_ma + 1):k + 1].mean())
+                    map_ = float(h["종가"].iloc[max(0, k - profit_ma + 1):k + 1].mean()) if profit_ma else None
                     if p["보유일"] >= p["보유한도"]:
                         out = (cl, "기간만료")
                     elif p["보유일"] == 5 and not p["절반매도"] and cl <= p["매수가"]:
                         out = (cl, "시간 손절(5일 무반응)")
                     elif short == "A" and p["절반매도"] and cl < ma10:
-                        out = (cl, "10일선 이탈")
+                        out = (cl, f"{trail_ma}일선 이탈")
+                    elif short == "A" and map_ and cl < map_ and cl > p["매수가"] * 1.003:
+                        out = (cl, f"수익 중 {profit_ma}일선 이탈")       # 수익이 남아 있을 때 짧은 선 이탈이면 챙긴다
                 if out:
                     back = p["회수"] + p["수량"] * out[0] * (1 - COST_ROUNDTRIP)
                     cost = p["원가"]
@@ -1411,6 +1422,10 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, sta
                 ("7-집중 7번 + 6종목 집중", {"only": TWO, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE}),
                 ("18 8-집중 + 진입가 지정가 통일", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "limit_all": True}),
                 ("18-A 단기 스윙 A + 진입가 지정가 통일", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True}),
+                ("18-B 18-A + 절반 익절 뒤 5일선 이탈 정리", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_ma": 5}),
+                ("18-C 18-A + 수익 중 5일선 이탈이면 바로 정리", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "profit_ma": 5}),
+                ("18-D 18-A + 둘 다(5일선)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_ma": 5, "profit_ma": 5}),
+                ("18-E 18-A + 절반 익절 뒤 20일선 이탈 정리", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_ma": 20}),
                 ("19 16번 + 업종 추세로 매수 결정(지수는 비중만)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "group_gate": "sector"}),
                 ("20 16번 + 업종·테마 추세로 매수 결정(지수는 비중만)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "group_gate": "sector_theme"}),
                 ("21 20번 + 전날 미장 강세 섹터 우선", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "group_gate": "sector_theme", "us_prio": True}),
