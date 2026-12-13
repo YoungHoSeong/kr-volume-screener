@@ -189,23 +189,30 @@ class _SigCheckpoint:
             if p.exists():
                 h.update(p.read_bytes())
         self.key = h.hexdigest()[:12]
-        self.path = Path("cache") / "btsig" / f"{self.key}.enc"
+        self.dir = Path("cache") / "btsig" / self.key
+        self.path = self.dir / f"{os.getenv('BT_SHARD', 'main')}.enc"      # 병렬 잡마다 자기 조각 파일
         self.data: dict = {}
         self.dirty = False
         self.on = Path("cache").is_dir() and bool(os.getenv("DASHBOARD_PASSWORD"))
 
     def load(self) -> dict:
-        if not self.on or not self.path.exists():
+        """같은 규칙 지문의 조각 파일을 모두 합쳐 읽는다 (자기 조각은 이어 쓰기용으로 따로 보관)"""
+        if not self.on or not self.dir.exists():
             return {}
-        try:
-            import gzip, pickle
-            import vault
-            raw = vault.decrypt(json.loads(self.path.read_text(encoding="utf-8")), os.environ["DASHBOARD_PASSWORD"])
-            self.data = pickle.loads(gzip.decompress(raw))
-        except Exception as e:  # noqa: BLE001
-            log(f"  신호 체크포인트 읽기 실패 {type(e).__name__}")
-            self.data = {}
-        return self.data
+        import gzip, pickle
+        import vault
+        allp = {}
+        for f in sorted(self.dir.glob("*.enc")):
+            try:
+                raw = vault.decrypt(json.loads(f.read_text(encoding="utf-8")), os.environ["DASHBOARD_PASSWORD"])
+                part = pickle.loads(gzip.decompress(raw))
+            except Exception as e:  # noqa: BLE001
+                log(f"  신호 체크포인트 읽기 실패 {f.name} {type(e).__name__}")
+                continue
+            allp.update(part)
+            if f == self.path:
+                self.data = dict(part)
+        return allp
 
     def add(self, d: str, rows: list) -> None:
         if self.on:
@@ -1292,8 +1299,12 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, sta
     done = ck.load()
     if done:
         log(f"  저장된 신호 {len(done)}일치 재사용 (규칙 지문 {ck.key})")
+    only = os.getenv("BT_SIGNALS_ONLY", "")        # "A:B" → 그 기간 신호만 계산해 저장하고 끝 (병렬 잡용)
+    lo_, hi_ = (only.split(":") + [""])[:2] if only else ("", "")
     for i, d in enumerate(test_days):
         if d not in day_rows:
+            continue
+        if only and not (lo_ <= d <= hi_):
             continue
         if d in done:
             sigs += done[d]
@@ -1305,6 +1316,9 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, sta
             log(f"  신호 {i + 1}/{len(test_days)} 누적 {len(sigs)} ({time.time() - t0:.0f}s)")
             ck.flush()
     ck.flush()
+    if only:
+        log(f"[신호만] {lo_}~{hi_} 계산·저장 완료 · {len(sigs)}건 ({time.time() - t0:.0f}s)")
+        return {}
     sig = pd.DataFrame(sigs)
     log(f"[3] 원신호 {len(sig)}")
     if sig.empty:

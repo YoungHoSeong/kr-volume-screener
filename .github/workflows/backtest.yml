@@ -16,6 +16,10 @@ on:
       scenarios:
         description: "돌릴 시나리오 번호만 (쉼표, 예: 1,16,33). 비우면 전부"
         required: false
+      parallel:
+        description: "시작일을 줬을 때 연도별로 나눠 신호를 동시에 계산 (빠름)"
+        type: boolean
+        default: true
       reanalyze:
         description: "시세 재수집 없이 저장된 신호로 조건 검증만 재계산"
         type: boolean
@@ -33,7 +37,67 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  years:
+    if: ${{ inputs.start != '' && inputs.parallel }}
+    runs-on: ubuntu-latest
+    outputs:
+      list: ${{ steps.y.outputs.list }}
+    steps:
+      - id: y
+        run: |
+          s=${{ inputs.start }}; e=${{ inputs.end }}; e=${e:-$(TZ=Asia/Seoul date +%Y%m%d)}
+          echo "list=$(python3 -c "import json;print(json.dumps(list(range(int('$s'[:4]), int('$e'[:4]) + 1))))")" >> "$GITHUB_OUTPUT"
+
+  # 연도별로 나눠 매일 신호를 동시에 계산 → data-cache btsig/<규칙 지문>/<연도>.enc 에 암호화 저장
+  signals:
+    needs: years
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        year: ${{ fromJson(needs.years.outputs.list) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Check out data-cache branch
+        run: |
+          git fetch origin data-cache
+          git worktree add cache origin/data-cache
+      - name: Signals for ${{ matrix.year }}
+        shell: bash
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          DART_API_KEY: ${{ secrets.DART_API_KEY }}
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          BT_SIGNALS_ONLY: "${{ matrix.year }}0101:${{ matrix.year }}1231"
+          BT_SHARD: "${{ matrix.year }}"
+          TZ: Asia/Seoul
+        run: |
+          set -o pipefail
+          ARGS="--start ${{ inputs.start }}"
+          [ -n "${{ inputs.end }}" ] && ARGS="$ARGS --end ${{ inputs.end }}"
+          python backtest.py $ARGS 2>&1 | sed '/로그인 ID/d'
+      - name: Save signal shard
+        if: always()
+        run: |
+          cd cache
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A btsig 2>/dev/null || true
+          git diff --cached --quiet && { echo "새 신호 없음"; exit 0; }
+          git commit -qm "backtest signals ${{ matrix.year }}"
+          for i in 1 2 3 4 5 6; do git push origin HEAD:data-cache && exit 0; sleep $((RANDOM % 20 + 5)); git fetch origin data-cache && git rebase origin/data-cache; done
+          exit 1
+
   backtest:
+    needs: signals
+    if: ${{ !cancelled() && (needs.signals.result == 'success' || needs.signals.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
@@ -53,7 +117,7 @@ jobs:
 
       - name: Check out data-cache branch (KRX 원데이터 보관소)
         run: |
-          git fetch origin data-cache || true
+          git fetch origin data-cache || true          # 병렬 잡이 올린 신호 조각까지 받음
           if git rev-parse --verify origin/data-cache >/dev/null 2>&1; then git worktree add cache origin/data-cache; else mkdir -p cache; fi
 
       - name: Run backtest
