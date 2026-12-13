@@ -680,6 +680,16 @@ def horizon_compare(SG: dict, F: dict, W: dict, start: str, end: str) -> dict:
             row[hn] = mt
         res[name] = row
         log(f"  [보유기간] {name}: " + " · ".join(f"{h} {v.get('기대값')}({v.get('거래수', 0)})" for h, v in row.items()))
+        for h in ("그냥 20일 보유", "그냥 60일 보유"):
+            w = row.get(h, {}).get("구간별") or {}
+            if w:
+                log(f"    [구간] {name} · {h}: " + " · ".join(f"{k} {v.get('기대값')}({v.get('거래수')})" for k, v in w.items()))
+    if "박스권하단" in SG:
+        for var, m in SG["박스권하단"].items():
+            t = simulate_box(m, F, W, start, end)
+            if len(t):
+                vc = t["청산"].value_counts(normalize=True).round(3).to_dict()
+                log(f"    [박스 청산] {var}: 거래 {len(t)} · 상단 도달 {vc.get('목표', 0)} · 손절 {vc.get('손절', 0)} · 기간만료 {vc.get('기간만료', 0)} · 기대값 {round(float(t['수익률'].mean()), 4)}")
     # 지수 그냥 보유(같은 기간 코스피) 참고
     try:
         ix = C.load_index()
