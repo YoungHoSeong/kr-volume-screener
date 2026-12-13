@@ -1485,6 +1485,7 @@ function render() {
     renderPaper(true);
     $("list").append(el("h2", "sect", "실전 추적 성과"));
     renderTracking();
+    if (DATA.lab || DATA.data_status) { $("list").append(el("h2", "sect", "과거 데이터 검증")); labCards($("list")); }
     foot("규칙 기반 모의 매매이며 실제 체결과 다를 수 있습니다. 투자 권유가 아닙니다.");
     return;
   }
