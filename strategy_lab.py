@@ -22,6 +22,8 @@
                50일선 위에서 거래량 줄며 20일선 ±4%로 눌릴 때 매수 (수급 조건 붙인 변형 포함)
   윗꼬리매집_바닥 : 같은 윗꼬리가 바닥(120일 −20% 이하 또는 52주 저가 +30% 이내, 60일 폭 35% 이내)에서 나온 경우 — 눌림 매수 / 20일 고점 돌파 매수
   윗꼬리_고점 : 60일 +40% 급등 뒤의 윗꼬리 (설거지 가설 비교용)
+  하락장_* : 코스피 하락장 날에만 — 역행 강세주(상대강도 상위 10%·정배열·52주 고점 근처), 과매도 반등(5일 −15%·투매 거래량, 외국인+연기금 순매수 변형),
+              하락장 연기금 매집. 같은 하락장의 무작위 진입(하락장_기준선)과 비교
   ※ 숏커버링은 공매도 전면 금지 기간(2023-11-06 ~ 2025-03-30)을 뺀다
 
 청산(모든 기법 공통, 우리 단기 운영 규칙과 같은 뼈대):
@@ -188,6 +190,20 @@ def features(W: dict) -> dict:
 
 
 # ── 진입 신호 (변형별) ────────────────────────────────────────────────────────
+def _down_days(idx: pd.Index) -> pd.Series | None:
+    """코스피 하락장 날짜 (종가 < 60일선 이고 20일선 < 60일선)"""
+    try:
+        ix = C.load_index()
+    except Exception:  # noqa: BLE001
+        return None
+    if ix.empty:
+        return None
+    k = ix[ix["지수코드"].astype(str) == "1001"].set_index("날짜")["종가"].astype(float).sort_index()
+    k = k[~k.index.duplicated()]
+    m20, m60 = k.rolling(20).mean(), k.rolling(60).mean()
+    return ((k < m60) & (m20 < m60)).reindex(idx).fillna(False)
+
+
 def signals(F: dict, W: dict) -> dict[str, dict[str, pd.DataFrame]]:
     c, v, liq = F["c"], F["v"], F["liquid"]
     S: dict[str, dict[str, pd.DataFrame]] = {}
@@ -293,6 +309,30 @@ def signals(F: dict, W: dict) -> dict[str, dict[str, pd.DataFrame]]:
         add("윗꼬리매집_바닥", f"바닥·윗꼬리{k}회+·눌림매수", (n_w >= k) & bottom & hold_or_rise & (F["v10"] < F["v50"]) & (c < c.shift(3)))
         add("윗꼬리매집_바닥", f"바닥·윗꼬리{k}회+·돌파매수", (n_w >= k) & bottom & hold_low & (c > F["hi20"]))
         add("윗꼬리_고점", f"고점·윗꼬리{k}회+·눌림매수(비교용)", (n_w >= k) & top_ & hold_low & (c < c.shift(3)))
+    # ── 하락장 전용 후보 (지수 하락장 = 종가 < 60일선 이고 20일선 < 60일선, regime.py 와 같은 정의) ──
+    #   하락장에서만 신호를 내고, 같은 하락장의 무작위 진입과 비교한다.
+    down = _down_days(c.index)
+    if down is not None:
+        D = pd.DataFrame(np.broadcast_to(down.to_numpy()[:, None], c.shape), index=c.index, columns=c.columns)
+        # 1) 시장 역행 강세주: 지수는 하락장인데 종목은 정배열·상대강도 상위 10%·52주 고점 15% 이내
+        rs_strong = (F["rs"] >= 0.9) & (c > F["ma20"]) & (F["ma20"] > F["ma50"]) & (c >= F["hi250"] * 0.85)
+        add("하락장_역행강세", "상대강도 상위10%·정배열", D & rs_strong)
+        add("하락장_역행강세", "상대강도 상위10%·정배열·20일 고점 돌파", D & rs_strong & (c > F["hi20"]))
+        # 2) 과매도 반등: 5일 −15% 이상 급락 + 투매성 거래량 + 그날 외국인·연기금(기관) 순매수 (짧게 먹고 나오기)
+        r5 = c / c.shift(5) - 1
+        capit = (r5 <= -0.15) & (v >= F["v50"] * 2)
+        add("하락장_과매도반등", "5일 −15%·거래량 2배", D & capit)
+        if "수급_외국인" in W:
+            sm = W["수급_외국인"] + W.get("수급_연기금", W.get("수급_기관합계", 0))
+            add("하락장_과매도반등", "5일 −15%·거래량 2배·외국인+연기금 순매수", D & capit & (sm > 0))
+        # 3) 하락장의 연기금 매집 (연기금은 하락장에 사는 경향)
+        if "수급_연기금" in W:
+            x = W["수급_연기금"]
+            add("하락장_연기금매집", "연기금 10일 누적 시총 0.3%+·10일 중 7일 순매수",
+                D & (x.rolling(10).sum() >= W["시가총액"] * 0.003) & ((x > 0).rolling(10).sum() >= 7) & (c > F["ma20"]))
+        # 4) 하락장 기준선: 하락장 날 무작위 진입 (위 하락장 규칙은 이것과 비교)
+        rng2 = np.random.default_rng(9)
+        add("하락장_기준선(무작위)", "하락장 무작위진입", D & pd.DataFrame(rng2.random(c.shape) < 0.01, index=c.index, columns=c.columns))
     # 대시보드 '관심 점수'(업종 카드) 6점 이상: 정배열2·MA20위1·MA20상승1·20일수익+1·외+기10일순매수1·저점상승1
     if "수급_외국인" in W and "수급_기관합계" in W:
         ma5, ma60 = c.rolling(5).mean(), c.rolling(60, min_periods=48).mean()
@@ -508,6 +548,8 @@ def simulate_plan(mask: pd.DataFrame, F: dict, W: dict, start: str, end: str, *,
 
 
 HORIZONS = [
+    ("그냥 5일 보유", dict(atr_k=0, max_loss=1, parts=(), trail=None, hold=5)),
+    ("그냥 20일 보유", dict(atr_k=0, max_loss=1, parts=(), trail=None, hold=20)),
     ("단기(현행·최대 40일)", None),
     ("중기 계획(최대 60일)", dict(atr_k=3, max_loss=0.15, parts=(2, 4), trail="ma20", hold=60)),
     ("장기 계획(최대 250일)", dict(atr_k=4, max_loss=0.25, parts=(3, 6), trail="ma50", hold=250)),
@@ -701,8 +743,9 @@ def main():
         log(f"  {name}: 변형 {len(tr)} · 최고 {best[0]} 기대값 {best[1].get('기대값')} (거래 {best[1].get('거래수')}) · "
             f"표본밖 {res[name]['워크포워드']['표본밖'].get('기대값')} (거래 {res[name]['워크포워드']['표본밖'].get('거래수', 0)})")
     base = res.get("기준선(무작위)", {}).get("워크포워드", {}).get("표본밖", {})
+    base_dn = res.get("하락장_기준선(무작위)", {}).get("워크포워드", {}).get("표본밖", {})
     for name in res:
-        res[name]["판정"] = verdict(res[name]["워크포워드"]["표본밖"], base)
+        res[name]["판정"] = verdict(res[name]["워크포워드"]["표본밖"], base_dn if name.startswith("하락장_") else base)
     log(f"[수정주가 대조] {json.dumps({k: v for k, v in W['수정검사'].items() if k != '설명'}, ensure_ascii=False)}")
     tall = pd.concat([t for t in all_trades if len(t)], ignore_index=True)
     # 본전 손절 방식 비교: 모든 기법 신호를 합쳐 20일선 청산으로, +1R 뒤 손절 처리만 바꿔 본다
