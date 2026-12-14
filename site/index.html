@@ -799,6 +799,39 @@ function renderLeadersThemes(l, day) {
     k2.append(lst);
   }
   l.append(k2);
+
+  // 코스닥150 낙폭 목록 (52주 고점 대비 −40% 이상)
+  l.append(el("h2", "sect", "코스닥150 · 고점 대비 −40% 이상"));
+  const kq = day.kq150;
+  const k3 = el("div", "card");
+  k3.append(el("div", "disc", "코스닥150 구성 종목 중 52주 고점(수정주가)보다 40% 넘게 빠진 종목입니다. 많이 빠진 순서입니다. '급락 투매'는 25일선보다 30% 넘게 아래라 BNF 가상 계좌 조건에 해당한다는 뜻이고, 하락장인 날만 실제로 삽니다. 매수 신호가 아니라 관찰 목록입니다."));
+  if (!kq) k3.append(el("div", "rr", "이 날짜에는 코스닥150 낙폭 분석이 없습니다."));
+  else if (!kq.length) k3.append(el("div", "rr", "고점 대비 40% 넘게 빠진 코스닥150 종목이 없습니다."));
+  else {
+    const lst = el("div", "lst");
+    for (const r of kq) {
+      const li = el("div", "li");
+      const top = el("div", "li-top");
+      const nm = el("div"); nm.append(el("div", "li-name", r["종목명"]));
+      nm.append(el("div", "li-meta", `${r["종목코드"]} · 고점 ${num(r["52주고점"])}원 (${String(r["고점일"]).replace(/(\d{4})(\d{2})(\d{2})/, "$2/$3")}) · 지금 ${num(r["종가"])}원`));
+      top.append(nm);
+      li.append(top);
+      const ns = el("div", "li-nums");
+      ns.append(num2("고점 대비", P(r["고점대비"]), sign(r["고점대비"])));
+      ns.append(num2("저점 대비", P(r["저점대비반등"]), sign(r["저점대비반등"])));
+      ns.append(num2("25일선", P(r["25일선괴리"]), sign(r["25일선괴리"])));
+      ns.append(num2("20일", P(r["수익률_20일"]), sign(r["수익률_20일"])));
+      li.append(ns);
+      const tg = el("div", "xtags");
+      if (r["BNF신호"] === true || r["BNF신호"] === "True") tg.append(el("span", "tag ok", "급락 투매 (25일선 −30%↓)"));
+      tg.append(el("span", "tag watch", (r["60일선위"] === true || r["60일선위"] === "True") ? "60일선 위" : "60일선 아래"));
+      tg.append(el("span", "tag watch", `거래대금 ${Math.round(Number(r["거래대금_20일"]) / 1e8).toLocaleString("ko-KR")}억/일`));
+      li.append(tg);
+      lst.append(li);
+    }
+    k3.append(lst);
+  }
+  l.append(k3);
 }
 
 // 포지션 크기: 시드 × 1회 손실 한도(2%) ÷ 1주당 손실폭, 종목당 비중 상한(국면별 20/15/10%), 최대 6종목

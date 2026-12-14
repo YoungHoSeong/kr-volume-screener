@@ -128,6 +128,7 @@ def main():
                      "sector_members": records(read_csv(smp)) if smp.exists() else None,
                      "leaders": records(read_csv(d / "leaders.csv")) if (d / "leaders.csv").exists() else None,
                      "themes": records(read_csv(d / "themes.csv")) if (d / "themes.csv").exists() else None,
+                     "kq150": records(read_csv(d / "kq150_drawdown.csv")) if (d / "kq150_drawdown.csv").exists() else None,
                      "charts": json.loads((d / "charts.json").read_text(encoding="utf-8")) if (d / "charts.json").exists() else None})
     SITE.mkdir(exist_ok=True)
     kst = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M")
