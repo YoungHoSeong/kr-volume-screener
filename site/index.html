@@ -1016,7 +1016,9 @@ function holdStop(h) {
   if (!hit || !B) return { v: s0, why: null, moved: false };
   let v = beOf(B), why = "본전(매수가+비용 0.3%)";
   if (h["추적손절"] && h["추적손절"] > v && h["추적손절"] < C) { v = h["추적손절"]; why = (h["추적손절근거"] || "").replace(" (+1R 도달 후 올린 손절)", ""); }
-  return { v, why, moved: true };
+  // 운영 규칙: 절반 익절 뒤 나머지는 '종가가 10일선 아래'면 정리 → 10일선이 장중 손절보다 위면 실제로 먼저 걸리는 선
+  const m10 = Number(h["MA10"]) || 0, close10 = m10 > v && m10 < C ? m10 : null;
+  return { v, why, moved: true, close10 };
 }
 
 function holdPlan(h) {
@@ -1029,7 +1031,8 @@ function holdPlan(h) {
   const plans = {};
   { // 단기: 운영 규칙(백테스트 검증)
     const lines = [], r1 = h["익절1R"], half = Math.floor(q / 2), st = holdStop(h);
-    if (st.moved) lines.push(["손절", `${num(st.v)}원 (올림)`, `+1R 도달로 처음 손절 ${num(h["무효화"])}원 → ${st.why} ${num(st.v)}원. 이 아래로 가도 손해 없음 (${amt(st.v, q)})`]);
+    if (st.moved && st.close10) lines.push(["종가 손절", `${num(st.close10)}원 (10일선)`, `종가가 10일선 아래로 마감하면 남은 물량 정리 (${amt(st.close10, q)}). 장 중 급락은 아래 ${num(st.v)}원에서 바로 정리`]);
+    if (st.moved) lines.push([st.close10 ? "장중 손절" : "손절", `${num(st.v)}원 (올림)`, `+1R 도달로 처음 손절 ${num(h["무효화"])}원 → ${st.why} ${num(st.v)}원. 이 아래로 가도 손해 없음 (${amt(st.v, q)})`]);
     else lines.push(["손절", `${num(h["무효화"])}원`, `매수가 − 하루 평균 변동폭(ATR${h["ATR"] ? " " + num(h["ATR"]) + "원" : ""})과 구조 손절 중 가까운 쪽. 이탈 시 전량 정리 (${amt(h["무효화"], q)})`]);
     if (r1) {
       if (C >= r1) lines.push(["매도 ①", half > 0 ? `지금 ${half.toLocaleString()}주` : "지금 전량", `+1R(${num(r1)}원) 도달. 절반 익절 (${amt(C, half || q)}), 남은 물량 손절은 본전 이상으로`]);
@@ -1759,7 +1762,8 @@ function renderHoldings(statsBox, append = false) {
       const ex0 = h["전문가"] || {};
       const short = r => r ? r.replace(/\s*\(.*\)/, "").replace("오닐 7~8% 손절·20~25% 익절", "오닐 규칙") : "";
       { const st = holdStop(h);
-        if (st.moved) lvl("손절 (올림)", st.v, `${st.why} · 매수가 대비 ${pct(st.v / h["매수가"] - 1)} · 처음 ${num(h["무효화"])}원`);
+        if (st.moved && st.close10) lvl("종가 손절 (10일선)", st.close10, `종가가 이 아래로 마감하면 정리 · 매수가 대비 ${pct(st.close10 / h["매수가"] - 1)}`);
+        if (st.moved) lvl(st.close10 ? "장중 손절 (급락 대비)" : "손절 (올림)", st.v, `${st.why} · 매수가 대비 ${pct(st.v / h["매수가"] - 1)} · 처음 ${num(h["무효화"])}원`);
         else lvl("손절 참고", h["무효화"], [pct(h["손절까지"]), short(ex0["합의_손절_규칙"])].filter(Boolean).join(" · ")); }
       lvl(`1차 목표 (${h["1차목표근거"] || "단기 저항"})`, h["1차저항"], [h["저항까지"] == null ? null : pct(h["저항까지"]), short(ex0["합의_목표_규칙"])].filter(Boolean).join(" · "));
       if (ex0["근접저항"]) k.append(lb), lb.after(el("small", "nearres", `바로 위 근접 저항 ${num(ex0["근접저항"])}원 (${pct(ex0["근접저항"] / h["종가"] - 1)}) — 3% 이내라 익절 참고에서는 건너뜀`));
@@ -1770,7 +1774,7 @@ function renderHoldings(statsBox, append = false) {
         k.append(el("div", "vpnote", `매물대 저항 ${num(z)}~${num(h["매물대저항_상단"])}원 (현재가 대비 ${pct(z / h["종가"] - 1)})${rel}`));
       }
       { const st = holdStop(h);
-        const cc = candleChart(h["차트"], [{ p: st.v, t: st.moved ? "손절(올림)" : "손절", k: "stop" }, { p: h["매수가"], t: "매수", k: "buy" },
+        const cc = candleChart(h["차트"], [...(st.close10 ? [{ p: st.close10, t: "종가손절(10일선)", k: "stop" }] : []), { p: st.v, t: st.moved ? "손절(올림)" : "손절", k: "stop" }, { p: h["매수가"], t: "매수", k: "buy" },
           { p: h["1차저항"], t: "1차 목표", k: "tgt" }, { p: h["중기_목표"], t: "중기 목표", k: "tgt" }, { p: h["매물대저항"], t: "매물대 저항", k: "vp" },
           ...(h["차트"]?.c?.length && Math.abs(h["종가"] / h["차트"].c.at(-1) - 1) > 0.002 ? [{ p: h["종가"], t: "현재", k: "cur" }] : [])]);
         const fc = fold("candle", "차트 (90일 · 손절·목표·매물대)", cc); if (fc) k.append(fc); }
