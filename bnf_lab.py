@@ -186,10 +186,14 @@ def main():
 # ── 계좌 시뮬레이션: 6종목 한도 · 1천만 원 · 손절 비교 ─────────────────────────────
 def portfolio(W: dict, F: dict, ma25: pd.DataFrame, dev: pd.DataFrame, liq: pd.DataFrame, down: pd.Series | None,
               start: str, end: str, *, band=-0.20, stop: float | None = None, slots=6, hold=5, cap=10_000_000,
-              down_only=True, rank="deep") -> dict:
+              down_only=True, rank="deep", val: pd.DataFrame | None = None, bad: pd.DataFrame | None = None,
+              seed=3) -> dict:
     """신호 다음날 시가 매수(종목당 자산의 1/slots), 종가가 25일선 이상이면 다음날 시가 매도, 최대 hold일, 손절 stop(−x)."""
     o, h, l_, c = (W["시가"].to_numpy(float), F["h"].to_numpy(float), F["l"].to_numpy(float), F["c"].to_numpy(float))
     m25, dv, lq = ma25.to_numpy(float), dev.to_numpy(float), liq.to_numpy(bool)
+    vv = val.to_numpy(float) if val is not None else None
+    bd = bad.to_numpy(bool) if bad is not None else None
+    rng = np.random.default_rng(seed)
     idx = list(F["c"].index)
     dn = down.reindex(F["c"].index).fillna(False).to_numpy() if down is not None else np.ones(len(idx), bool)
     cash, pos, eq, trades, pending = float(cap), {}, [], [], []
@@ -231,10 +235,19 @@ def portfolio(W: dict, F: dict, ma25: pd.DataFrame, dev: pd.DataFrame, liq: pd.D
                 p["sell_open"], p["why"] = True, "t"
         # 4) 오늘 종가 신호 → 내일 시가 매수 후보
         if (not down_only or dn[i]) and len(pos) < slots:
-            cand = np.nonzero(lq[i] & np.isfinite(dv[i]) & (dv[i] <= band))[0]
-            cand = [j for j in cand if j not in pos]
+            ok_ = lq[i] & np.isfinite(dv[i]) & (dv[i] <= band)
+            if bd is not None:
+                ok_ &= ~bd[i]
+            cand = [j for j in np.nonzero(ok_)[0] if j not in pos]
             if cand:
-                key = dv[i, cand] if rank == "deep" else -dv[i, cand]
+                if rank == "deep":
+                    key = dv[i, cand]
+                elif rank == "liquid" and vv is not None:
+                    key = -np.nan_to_num(vv[i, cand])
+                elif rank == "shallow":
+                    key = -dv[i, cand]
+                else:
+                    key = rng.random(len(cand))
                 pending = [cand[k] for k in np.argsort(key)][: slots - len(pos)]
         tot = cash + sum(p["q"] * (c[i, k] if np.isfinite(c[i, k]) else p["e"]) for k, p in pos.items())
         eq.append((d, tot))
@@ -253,8 +266,10 @@ def portfolio(W: dict, F: dict, ma25: pd.DataFrame, dev: pd.DataFrame, liq: pd.D
 
 def _pf(task):
     name, kw = task
-    W, F, ma25, dev, liq, down, start, end = _G
-    return name, portfolio(W, F, ma25, dev, liq, down, start, end, **kw)
+    W, F, ma25, dev, liq, down, start, end, val20, bad = _G
+    kw = dict(kw)
+    nb = kw.pop("nb", False)
+    return name, portfolio(W, F, ma25, dev, liq, down, start, end, val=val20, bad=bad if nb else None, **kw)
 
 
 def run_portfolio(a, W, F):
@@ -264,16 +279,26 @@ def run_portfolio(a, W, F):
     val20 = W["거래대금"].rolling(20, min_periods=15).mean().shift(1)
     liq = ((val20 >= 5e9) & W["시가"].notna() & (W["거래량"] > 0)).fillna(False)
     down = SL._down_days(c.index)
+    # 악재 공시: 최근 5거래일 안에 성격 −1 공시(감사의견·관리·유상증자 등)가 있으면 제외
+    ev = W.get("공시")
+    bad = pd.DataFrame(False, index=c.index, columns=c.columns)
+    if ev is not None and len(ev):
+        e = ev[(ev["성격"].astype(int) < 0)]
+        e = e[e["종목코드"].isin(c.columns)]
+        pos_ = c.index.searchsorted(e["접수일"].to_numpy())
+        for r_, col in zip(pos_, e["종목코드"]):
+            if r_ < len(c.index):
+                bad.iloc[r_:r_ + 5, bad.columns.get_loc(col)] = True
+    log(f"[BNF] 악재 공시 표시 칸 {int(bad.to_numpy().sum())}")
     global _G
-    _G = (W, F, ma25, dev, liq, down, a.start, a.end)
+    _G = (W, F, ma25, dev, liq, down, a.start, a.end, val20, bad)
     V = []
-    for band in (-0.15, -0.20, -0.30):
-        for stop in (None, -0.10, -0.15):
-            V.append((f"하락장·25일선{int(band*100)}%·손절{'없음' if stop is None else f'{int(stop*100)}%'}",
-                      {"band": band, "stop": stop}))
-    V.append(("전체 장세·25일선-20%·손절없음", {"band": -0.20, "stop": None, "down_only": False}))
-    V.append(("하락장·25일선-20%·손절없음·3종목", {"band": -0.20, "stop": None, "slots": 3}))
-    V.append(("하락장·25일선-20%·손절없음·10종목", {"band": -0.20, "stop": None, "slots": 10}))
+    for band in (-0.20, -0.30):
+        for stop in (-0.10, -0.15):
+            for rank in ("deep", "liquid", "shallow", "random"):
+                for nb in (False, True):
+                    V.append((f"하락장·25일선{int(band*100)}%·손절{int(stop*100)}%·{dict(deep='깊은순', liquid='거래대금순', shallow='얕은순', random='무작위')[rank]}"
+                              + ("·악재제외" if nb else ""), {"band": band, "stop": stop, "rank": rank, "nb": nb}))
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
     import os
