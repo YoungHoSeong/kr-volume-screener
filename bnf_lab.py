@@ -111,9 +111,16 @@ def main():
     ap.add_argument("--start", default="20190603")
     ap.add_argument("--end", default=pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y%m%d"))
     ap.add_argument("--out", default="results/lab")
+    ap.add_argument("--portfolio", action="store_true", help="계좌 시뮬레이션만")
     a = ap.parse_args()
     W = SL.load(a.start, a.end)
     F = SL.features(W)
+    if a.portfolio:
+        pf = run_portfolio(a, W, F)
+        out = Path(a.out)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "bnf_portfolio.json").write_text(json.dumps(pf, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+        return
     c = F["c"]
     ma25 = c.rolling(25, min_periods=20).mean()
     dev = c / ma25 - 1
@@ -177,3 +184,106 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# ── 계좌 시뮬레이션: 6종목 한도 · 1천만 원 · 손절 비교 ─────────────────────────────
+def portfolio(W: dict, F: dict, ma25: pd.DataFrame, dev: pd.DataFrame, liq: pd.DataFrame, down: pd.Series | None,
+              start: str, end: str, *, band=-0.20, stop: float | None = None, slots=6, hold=5, cap=10_000_000,
+              down_only=True, rank="deep") -> dict:
+    """신호 다음날 시가 매수(종목당 자산의 1/slots), 종가가 25일선 이상이면 다음날 시가 매도, 최대 hold일, 손절 stop(−x)."""
+    o, h, l_, c = (W["시가"].to_numpy(float), F["h"].to_numpy(float), F["l"].to_numpy(float), F["c"].to_numpy(float))
+    m25, dv, lq = ma25.to_numpy(float), dev.to_numpy(float), liq.to_numpy(bool)
+    idx = list(F["c"].index)
+    dn = down.reindex(F["c"].index).fillna(False).to_numpy() if down is not None else np.ones(len(idx), bool)
+    cash, pos, eq, trades, pending = float(cap), {}, [], [], []
+    for i, d in enumerate(idx):
+        if d < start or d > end:
+            continue
+        # 1) 오늘 시가: 어제 신호 매수 · 어제 종가 기준 매도 결정분 매도
+        for j in [j for j, p in pos.items() if p.get("sell_open")]:
+            p = pos.pop(j)
+            x = o[i, j] if np.isfinite(o[i, j]) else c[i - 1, j]
+            cash += p["q"] * x * (1 - COST / 2)
+            trades.append((p["d"], d, x / p["e"] - 1 - COST, "25일선 복귀" if p["why"] == "a" else "기간"))
+        for j in pending:
+            if j in pos or len(pos) >= slots:
+                continue
+            e = o[i, j]
+            if not np.isfinite(e) or e <= 0:
+                continue
+            tot = cash + sum(p["q"] * (c[i - 1, k] if np.isfinite(c[i - 1, k]) else p["e"]) for k, p in pos.items())
+            q = int(min(tot / slots, cash) / (e * (1 + COST / 2)))
+            if q <= 0:
+                continue
+            cash -= q * e * (1 + COST / 2)
+            pos[j] = {"q": q, "e": e, "d": d, "n": 0}
+        pending = []
+        # 2) 장중 손절, 3) 종가 판단
+        for j in list(pos):
+            p = pos[j]
+            if stop is not None and np.isfinite(l_[i, j]) and l_[i, j] <= p["e"] * (1 + stop):
+                x = min(o[i, j], p["e"] * (1 + stop)) if p["d"] != d and np.isfinite(o[i, j]) else p["e"] * (1 + stop)
+                cash += p["q"] * x * (1 - COST / 2)
+                trades.append((p["d"], d, x / p["e"] - 1 - COST, "손절"))
+                del pos[j]
+                continue
+            p["n"] += 1
+            if np.isfinite(m25[i, j]) and c[i, j] >= m25[i, j]:
+                p["sell_open"], p["why"] = True, "a"
+            elif p["n"] >= hold:
+                p["sell_open"], p["why"] = True, "t"
+        # 4) 오늘 종가 신호 → 내일 시가 매수 후보
+        if (not down_only or dn[i]) and len(pos) < slots:
+            cand = np.nonzero(lq[i] & np.isfinite(dv[i]) & (dv[i] <= band))[0]
+            cand = [j for j in cand if j not in pos]
+            if cand:
+                key = dv[i, cand] if rank == "deep" else -dv[i, cand]
+                pending = [cand[k] for k in np.argsort(key)][: slots - len(pos)]
+        tot = cash + sum(p["q"] * (c[i, k] if np.isfinite(c[i, k]) else p["e"]) for k, p in pos.items())
+        eq.append((d, tot))
+    s = pd.Series([v for _, v in eq], index=[k for k, _ in eq])
+    t = pd.DataFrame(trades, columns=["매수일", "매도일", "수익률", "청산"])
+    yr = s.groupby(s.index.str[:4]).agg(lambda x: x.iloc[-1] / x.iloc[0] - 1) if len(s) else pd.Series(dtype=float)
+    dd = float((s / s.cummax() - 1).min()) if len(s) else 0.0
+    return {"누적": round(float(s.iloc[-1] / cap - 1), 4) if len(s) else 0, "최대낙폭": round(dd, 4),
+            "매매": int(len(t)), "승률": round(float((t["수익률"] > 0).mean()), 3) if len(t) else None,
+            "평균": round(float(t["수익률"].mean()), 4) if len(t) else None,
+            "최악": round(float(t["수익률"].min()), 4) if len(t) else None,
+            "손실10%이상_비율": round(float((t["수익률"] <= -0.10).mean()), 3) if len(t) else None,
+            "연도별": {k: round(float(v), 4) for k, v in yr.items()},
+            "청산": t["청산"].value_counts().to_dict() if len(t) else {}}
+
+
+def _pf(task):
+    name, kw = task
+    W, F, ma25, dev, liq, down, start, end = _G
+    return name, portfolio(W, F, ma25, dev, liq, down, start, end, **kw)
+
+
+def run_portfolio(a, W, F):
+    c = F["c"]
+    ma25 = c.rolling(25, min_periods=20).mean()
+    dev = c / ma25 - 1
+    val20 = W["거래대금"].rolling(20, min_periods=15).mean().shift(1)
+    liq = ((val20 >= 5e9) & W["시가"].notna() & (W["거래량"] > 0)).fillna(False)
+    down = SL._down_days(c.index)
+    global _G
+    _G = (W, F, ma25, dev, liq, down, a.start, a.end)
+    V = []
+    for band in (-0.15, -0.20, -0.30):
+        for stop in (None, -0.10, -0.15):
+            V.append((f"하락장·25일선{int(band*100)}%·손절{'없음' if stop is None else f'{int(stop*100)}%'}",
+                      {"band": band, "stop": stop}))
+    V.append(("전체 장세·25일선-20%·손절없음", {"band": -0.20, "stop": None, "down_only": False}))
+    V.append(("하락장·25일선-20%·손절없음·3종목", {"band": -0.20, "stop": None, "slots": 3}))
+    V.append(("하락장·25일선-20%·손절없음·10종목", {"band": -0.20, "stop": None, "slots": 10}))
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    import os
+    with ProcessPoolExecutor(max(1, os.cpu_count() or 1), mp_context=mp.get_context("fork")) as ex_:
+        outs = dict(ex_.map(_pf, V))
+    for k, v in outs.items():
+        yr = " ".join(f"{y[2:]}:{r:+.0%}" for y, r in v["연도별"].items())
+        log(f"[BNF 계좌 {k}] 누적 {v['누적']:+.1%} · MDD {v['최대낙폭']:+.1%} · 매매 {v['매매']} · 승률 {v['승률']} · "
+            f"평균 {v['평균']:+.2%} · 최악 {v['최악']:+.1%} · −10%↓ {v['손실10%이상_비율']} · {yr}")
+    return outs

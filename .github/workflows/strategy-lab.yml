@@ -12,7 +12,7 @@ on:
         description: "보유 기간별 비교만 (true/false)"
         default: "false"
       only:
-        description: "특정 검증만 (bnf = BNF 25일선 괴리)"
+        description: "특정 검증만 (bnf = BNF 25일선 괴리, bnf_pf = 그 계좌 시뮬레이션)"
         default: ""
 
 permissions:
@@ -47,11 +47,11 @@ jobs:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: python krx_stats.py --json results/data_status.json
       - name: Run BNF lab
-        if: ${{ inputs.only == 'bnf' }}
+        if: ${{ startsWith(inputs.only, 'bnf') }}
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
           TZ: Asia/Seoul
-        run: python bnf_lab.py --start ${{ inputs.start }} --out results/lab
+        run: python bnf_lab.py --start ${{ inputs.start }} --out results/lab $([ "${{ inputs.only }}" = "bnf_pf" ] && echo --portfolio)
       - name: Run lab
         if: ${{ inputs.only == '' }}
         env:
