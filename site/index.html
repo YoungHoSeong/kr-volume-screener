@@ -409,6 +409,18 @@
   .mkt-banner { border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 10px; padding: 10px 12px; font-size: 13px; margin: 8px 0; color: var(--ink); }
   .mkt-banner b { color: var(--warn); }
   .regline.good, .regline.neutral { color: var(--sub); }
+
+.kq-chips{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 6px}
+.kq-chip{background:transparent;color:inherit;border:1px solid var(--line,#334);border-radius:14px;padding:4px 10px;font-size:13px}
+.kq-chip.on{background:var(--accent,#2b6);border-color:transparent;color:#fff}
+.kq-row{display:grid;grid-template-columns:1fr 64px 64px 60px;gap:6px;align-items:center;padding:7px 0;border-bottom:1px solid rgba(255,255,255,.06);font-size:14px}
+.kq-head{font-size:12px;opacity:.65;padding:4px 0}
+.kq-head span:not(:first-child),.kq-v{text-align:right;font-variant-numeric:tabular-nums}
+.kq-nm{display:flex;flex-direction:column;min-width:0}
+.kq-nm b{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kq-nm small{opacity:.6;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kq-more{width:100%;margin-top:8px;padding:8px;background:transparent;color:inherit;border:1px solid var(--line,#334);border-radius:8px}
+.kq-help{margin-top:10px;font-size:13px;opacity:.85}
 </style>
 </head>
 <body>
@@ -800,37 +812,58 @@ function renderLeadersThemes(l, day) {
   }
   l.append(k2);
 
-  // 코스닥150 낙폭 목록 (52주 고점 대비 −40% 이상)
+  // 코스닥150 낙폭 목록 (52주 고점 대비 −40% 이상) — 요약 + 거르기 + 한 줄 목록(처음 10개)
   l.append(el("h2", "sect", "코스닥150 · 고점 대비 −40% 이상"));
   const kq = day.kq150;
   const k3 = el("div", "card");
-  k3.append(el("div", "disc", "코스닥150 구성 종목 중 52주 고점(수정주가)보다 40% 넘게 빠진 종목입니다. 많이 빠진 순서입니다. '급락 투매'는 25일선보다 30% 넘게 아래라 BNF 가상 계좌 조건에 해당한다는 뜻이고, 하락장인 날만 실제로 삽니다. 매수 신호가 아니라 관찰 목록입니다."));
-  if (!kq) k3.append(el("div", "rr", "이 날짜에는 코스닥150 낙폭 분석이 없습니다."));
-  else if (!kq.length) k3.append(el("div", "rr", "고점 대비 40% 넘게 빠진 코스닥150 종목이 없습니다."));
-  else {
-    const lst = el("div", "lst");
-    for (const r of kq) {
-      const li = el("div", "li");
-      const top = el("div", "li-top");
-      const nm = el("div"); nm.append(el("div", "li-name", r["종목명"]));
-      nm.append(el("div", "li-meta", `${r["종목코드"]} · 고점 ${num(r["52주고점"])}원 (${String(r["고점일"]).replace(/(\d{4})(\d{2})(\d{2})/, "$2/$3")}) · 지금 ${num(r["종가"])}원`));
-      top.append(nm);
-      li.append(top);
-      const ns = el("div", "li-nums");
-      ns.append(num2("고점 대비", P(r["고점대비"]), sign(r["고점대비"])));
-      ns.append(num2("저점 대비", P(r["저점대비반등"]), sign(r["저점대비반등"])));
-      ns.append(num2("25일선", P(r["25일선괴리"]), sign(r["25일선괴리"])));
-      ns.append(num2("20일", P(r["수익률_20일"]), sign(r["수익률_20일"])));
-      li.append(ns);
-      const tg = el("div", "xtags");
-      if (r["BNF신호"] === true || r["BNF신호"] === "True") tg.append(el("span", "tag ok", "급락 투매 (25일선 −30%↓)"));
-      tg.append(el("span", "tag watch", (r["60일선위"] === true || r["60일선위"] === "True") ? "60일선 위" : "60일선 아래"));
-      tg.append(el("span", "tag watch", `거래대금 ${Math.round(Number(r["거래대금_20일"]) / 1e8).toLocaleString("ko-KR")}억/일`));
-      li.append(tg);
-      lst.append(li);
+  const yes = (v) => v === true || v === "True";
+  if (!kq) { k3.append(el("div", "rr", "이 날짜에는 코스닥150 낙폭 분석이 없습니다.")); l.append(k3); return; }
+  if (!kq.length) { k3.append(el("div", "rr", "고점 대비 40% 넘게 빠진 코스닥150 종목이 없습니다.")); l.append(k3); return; }
+  const cnt = { bnf: kq.filter((r) => yes(r["BNF신호"])).length, up60: kq.filter((r) => yes(r["60일선위"])).length,
+                bounce: kq.filter((r) => Number(r["저점대비반등"]) >= 0.2).length };
+  k3.append(el("div", "rr", `150종목 중 ${kq.length}종목이 고점 대비 −40% 이상입니다. 많이 빠진 순서.`));
+  const FIL = [["all", "전체", () => true], ["up60", "60일선 위", (r) => yes(r["60일선위"])],
+               ["bounce", "반등 20%↑", (r) => Number(r["저점대비반등"]) >= 0.2], ["bnf", "급락 투매", (r) => yes(r["BNF신호"])]];
+  const chips = el("div", "kq-chips"), box = el("div", "kq-list");
+  let fsel = "all", shown = 10;
+  const draw = () => {
+    box.innerHTML = "";
+    const rows = kq.filter(FIL.find((f) => f[0] === fsel)[2]);
+    const hd = el("div", "kq-row kq-head");
+    ["종목", "고점 대비", "저점 대비", "25일선"].forEach((x) => hd.append(el("span", "", x)));
+    box.append(hd);
+    if (!rows.length) box.append(el("div", "rr", "해당 종목이 없습니다."));
+    for (const r of rows.slice(0, shown)) {
+      const rw = el("div", "kq-row");
+      const nm = el("span", "kq-nm");
+      nm.append(el("b", "", r["종목명"]));
+      nm.append(el("small", "", `${num(r["종가"])}원 · 고점 ${String(r["고점일"]).replace(/\d{4}(\d{2})(\d{2})/, "$1/$2")}${yes(r["BNF신호"]) ? " · 급락투매" : ""}${yes(r["60일선위"]) ? " · 60일선↑" : ""}`));
+      rw.append(nm);
+      for (const k of ["고점대비", "저점대비반등", "25일선괴리"]) rw.append(el("span", `kq-v ${Number(r[k]) >= 0 ? "gain" : "loss"}`, P(r[k])));
+      box.append(rw);
     }
-    k3.append(lst);
+    if (rows.length > shown) {
+      const more = el("button", "kq-more", `${rows.length - shown}종목 더 보기`);
+      more.onclick = () => { shown = rows.length; draw(); };
+      box.append(more);
+    } else if (rows.length > 10) {
+      const less = el("button", "kq-more", "접기");
+      less.onclick = () => { shown = 10; draw(); };
+      box.append(less);
+    }
+  };
+  for (const [key, label] of FIL) {
+    const b = el("button", "kq-chip" + (key === fsel ? " on" : ""), `${label} ${key === "all" ? kq.length : cnt[key]}`);
+    b.onclick = () => { fsel = key; shown = 10; chips.querySelectorAll(".kq-chip").forEach((x) => x.classList.remove("on")); b.classList.add("on"); draw(); };
+    chips.append(b);
   }
+  k3.append(chips);
+  k3.append(box);
+  const dt = el("details", "kq-help");
+  dt.append(el("summary", "", "보는 법"));
+  dt.append(el("div", "disc", "52주 고점(수정주가) 대비 하락률이 큰 순서입니다. 저점 대비 = 고점 이후 가장 낮았던 가격에서 얼마나 올라왔는지. 25일선 = 25일 평균보다 위(+)·아래(−). '급락 투매'는 25일선보다 30% 넘게 아래라 BNF 가상 계좌 조건이고, 하락장인 날만 실제로 삽니다. 관찰 목록이며 매수 신호가 아닙니다."));
+  k3.append(dt);
+  draw();
   l.append(k3);
 }
 
