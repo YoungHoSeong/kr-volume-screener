@@ -180,7 +180,7 @@ class _SigCheckpoint:
     """백테스트 신호 체크포인트 (cache/btsig/<규칙 지문>.enc, data-cache 브랜치에 암호화 보관).
     규칙 지문 = 신호를 만드는 코드 파일들의 해시. 코드가 바뀌면 새 지문이라 옛 신호를 쓰지 않는다."""
 
-    LEGACY: dict = {"90f15440648b": "3decbce29654"}   # 새 지문 → 같은 신호 코드의 옛 지문 (지문 계산 방식 변경 전 체크포인트 재사용)
+    LEGACY: dict = {"90f15440648b": "3decbce29654", "25cb992837a6": "3decbce29654"}   # 새 지문 → 같은 신호 코드의 옛 지문 (지문 계산 방식 변경 전 체크포인트 재사용)
     FILES = ("backtest.py", "screener.py", "expert_rules.py", "patterns.py", "levels.py", "groups.py", "fundamentals.py")
 
     def __init__(self):
