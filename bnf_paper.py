@@ -10,7 +10,7 @@
 - 비용 왕복 0.3%. 7년 검증: +186% · 최대 낙폭 −33%, 수익은 급락장(2020, 2026)에 몰림.
 
 전종목 일봉(KRX 원본가)은 results/paper/bnf_px.csv 에 쌓는다(결과와 함께 암호화). 액면분할 등으로 가격이
-끊긴 종목은 25일 안에 기준가 변경이 있으면 신호에서 뺀다. 장부는 매번 처음부터 다시 계산한다.
+끊긴 종목은 25일 안에 기준가 변경이 있으면 신호에서 뺀다. 최근 3일 안에 거래정지(거래량 0)가 있던 종목도 뺀다. 장부는 매번 처음부터 다시 계산한다.
 로그에는 개수만 (공개 저장소).
     python bnf_paper.py
 """
@@ -38,6 +38,8 @@ def log(*a):
 
 def update_px(md, cal: list[str]) -> pd.DataFrame:
     old = pd.read_csv(PX, dtype={"종목코드": str, "날짜": str}) if PX.exists() else pd.DataFrame()
+    if len(old) and "거래량" not in old:          # 12/15 이전 캐시엔 거래량이 없다 → 다시 받는다(거래정지 판별용)
+        old = pd.DataFrame()
     have = set(old["날짜"]) if len(old) else set()
     parts, n = [old] if len(old) else [], 0
     for d in cal:
@@ -54,7 +56,7 @@ def update_px(md, cal: list[str]) -> pd.DataFrame:
             s = s.reset_index().rename(columns={"티커": "종목코드"})
             s["종목코드"] = s["종목코드"].astype(str).str.zfill(6)
             s["날짜"], s["시장"] = d, mkt
-            parts.append(s[["날짜", "종목코드", "시장", "시가", "고가", "저가", "종가", "거래대금", "등락률"]])
+            parts.append(s[["날짜", "종목코드", "시장", "시가", "고가", "저가", "종가", "거래량", "거래대금", "등락률"]])
             n += 1
     px = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
     if len(px):
@@ -66,7 +68,7 @@ def update_px(md, cal: list[str]) -> pd.DataFrame:
 
 def replay(px: pd.DataFrame, cal: list[str], down: dict, names) -> tuple[pd.DataFrame, pd.DataFrame]:
     W = {c: px.pivot(index="날짜", columns="종목코드", values=c).reindex(cal).astype(float)
-         for c in ("시가", "고가", "저가", "종가", "거래대금", "등락률")}
+         for c in ("시가", "고가", "저가", "종가", "거래량", "거래대금", "등락률")}
     c = W["종가"]
     ma25 = c.rolling(25, min_periods=25).mean()
     val20 = W["거래대금"].rolling(20, min_periods=15).mean().shift(1)
@@ -74,6 +76,9 @@ def replay(px: pd.DataFrame, cal: list[str], down: dict, names) -> tuple[pd.Data
     brk = ((c / c.shift(1)) / (1 + W["등락률"] / 100) - 1).abs() > 0.015
     brk25 = brk.rolling(25, min_periods=1).max().astype(bool)
     common = [t for t in c.columns if t.endswith("0")]
+    # 거래정지: 그날 거래량 0 또는 시가 0 → 신호에서 뺀다 (정지 종목은 실제로 살 수 없다)
+    halted = (W["거래량"].fillna(0) <= 0) | (W["시가"].fillna(0) <= 0)
+    halted3 = halted.rolling(3, min_periods=1).max().astype(bool)
     cash, pos, pend, rows, curve = float(P.CAPITAL), {}, [], [], []
     o, h, l_ = W["시가"], W["고가"], W["저가"]
     seq = 0
@@ -91,7 +96,7 @@ def replay(px: pd.DataFrame, cal: list[str], down: dict, names) -> tuple[pd.Data
                 row.update(상태="건너뜀", 사유="빈 자리 없음")
                 continue
             e = o.at[d, t] if t in o.columns else np.nan
-            if not np.isfinite(e) or e <= 0:
+            if not np.isfinite(e) or e <= 0 or not (W["거래량"].at[d, t] > 0):
                 row.update(상태="미체결", 사유="거래정지")
                 continue
             tot = cash + sum(pp["q"] * (c[k].loc[:cal[i - 1]].dropna().iloc[-1]) for k, pp in pos.items())
@@ -123,7 +128,7 @@ def replay(px: pd.DataFrame, cal: list[str], down: dict, names) -> tuple[pd.Data
         # 3) 오늘 종가 신호 → 내일 시가
         if down.get(d) and len(pos) < SLOTS and i + 1 <= len(cal):
             dev = (c.loc[d] / ma25.loc[d] - 1)[common]
-            ok = (dev <= BAND) & (val20.loc[d][common] >= MIN_VAL) & ~brk25.loc[d][common]
+            ok = (dev <= BAND) & (val20.loc[d][common] >= MIN_VAL) & ~brk25.loc[d][common] & ~halted3.loc[d][common]
             cand = dev[ok].sort_values()
             for t, dv in cand.items():
                 if t in pos:

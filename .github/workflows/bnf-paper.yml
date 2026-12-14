@@ -1,0 +1,45 @@
+name: bnf-paper
+
+# 급락 투매(BNF) 가상 계좌만 지금 다시 계산 (평일 저녁엔 스크리너가 함께 돈다). 로그엔 개수만.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: bnf-paper
+  cancel-in-progress: false
+
+jobs:
+  bnf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Restore encrypted results
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: python vault.py unpack results.enc results
+      - name: Replay BNF account
+        shell: bash
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          TZ: Asia/Seoul
+        run: python bnf_paper.py 2>&1 | sed '/로그인 ID/d'
+      - name: Save encrypted results
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          bash save_results.sh "bnf-paper: $(TZ=Asia/Seoul date +%Y%m%d)"
+      - name: Redeploy dashboard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run site.yml --ref main
