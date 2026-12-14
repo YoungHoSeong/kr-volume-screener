@@ -834,7 +834,7 @@ function sizing(entry, stop, o = {}) {
     ["매수", `${num(entry)}원 (진입 자리)`, `${q.toLocaleString()}주`, "한 번에 매수"],
     ["손절", `${num(sw)}원`, `${q.toLocaleString()}주`, sw > stop ? `진입가 − 하루 평균 변동폭(ATR ${num(o.atr || R)}원). 구조 손절 ${num(stop)}원보다 짧게 · 매수한 날 저가 아래로 한 번 더 좁힘` : "구조 손절"],
     ["매도 ①", `${num(r1)}원 (+1R)`, `${(splitOk ? half : q).toLocaleString()}주`, splitOk ? "5거래일 안에 손절폭만큼 오르면 절반 익절, 남은 물량 손절을 매수가로" : "5거래일 안에 손절폭만큼 오르면 익절"],
-    splitOk ? ["매도 ②", "10일선 이탈", `${rest.toLocaleString()}주`, "종가가 10일선 아래로 내려오면 나머지 정리 (최대 20거래일)"] : null,
+    splitOk ? ["매도 ②", `${trailN(o.rg)}일선 이탈`, `${rest.toLocaleString()}주`, `종가가 ${trailN(o.rg)}일선 아래로 내려오면 나머지 정리 (최대 20거래일${o.rg === "상승장" ? " · 상승장이라 20일선" : ""})`] : null,
     ["시간 손절", "5거래일째", "전량", "5거래일째 종가가 매수가 이하면 반응 없음으로 보고 정리"],
   ].filter(Boolean);
   const tb = el("table", "plan-t");
@@ -1009,6 +1009,7 @@ function fold(kind, label, node) {
 // 본전 손절 = 매수가 + 왕복 비용(수수료·세금 약 0.3%). 여기서 팔려야 실제로 손해가 없음
 const beOf = B => B ? Math.ceil(B * 1.003) : B;
 
+const trailN = (rg) => rg === "상승장" ? 20 : 10;       // 절반 익절 뒤 정리선: 상승장 20일선, 그 밖 10일선 (18-F)
 function holdStop(h) {
   // 보유 종목의 지금 손절가: +1R 도달 전에는 처음 손절, 도달 후에는 매수가(본전)와 돌파한 옛 고점·매물대 지지 중 높은 값
   const B = h["매수가"], C = h["종가"], r1 = h["익절1R"], s0 = h["무효화"];
@@ -1016,9 +1017,9 @@ function holdStop(h) {
   if (!hit || !B) return { v: s0, why: null, moved: false };
   let v = beOf(B), why = "본전(매수가+비용 0.3%)";
   if (h["추적손절"] && h["추적손절"] > v && h["추적손절"] < C) { v = h["추적손절"]; why = (h["추적손절근거"] || "").replace(" (+1R 도달 후 올린 손절)", ""); }
-  // 운영 규칙: 절반 익절 뒤 나머지는 '종가가 10일선 아래'면 정리 → 10일선이 장중 손절보다 위면 실제로 먼저 걸리는 선
-  const m10 = Number(h["MA10"]) || 0, close10 = m10 > v && m10 < C ? m10 : null;
-  return { v, why, moved: true, close10 };
+  // 운영 규칙: 절반 익절 뒤 나머지는 '종가가 정리선(상승장 20일선, 그 밖 10일선) 아래'면 정리 → 장중 손절보다 위면 먼저 걸리는 선
+  const tn = h["정리선일"] || 10, m10 = Number(h["정리선"] ?? h["MA10"]) || 0, close10 = m10 > v && m10 < C ? m10 : null;
+  return { v, why, moved: true, close10, tn };
 }
 
 function holdPlan(h) {
@@ -1031,13 +1032,13 @@ function holdPlan(h) {
   const plans = {};
   { // 단기: 운영 규칙(백테스트 검증)
     const lines = [], r1 = h["익절1R"], half = Math.floor(q / 2), st = holdStop(h);
-    if (st.moved && st.close10) lines.push(["종가 손절", `${num(st.close10)}원 (10일선)`, `종가가 10일선 아래로 마감하면 남은 물량 정리 (${amt(st.close10, q)}). 장 중 급락은 아래 ${num(st.v)}원에서 바로 정리`]);
+    if (st.moved && st.close10) lines.push(["종가 손절", `${num(st.close10)}원 (${st.tn}일선)`, `종가가 ${st.tn}일선 아래로 마감하면 남은 물량 정리 (${amt(st.close10, q)}). 장 중 급락은 아래 ${num(st.v)}원에서 바로 정리`]);
     if (st.moved) lines.push([st.close10 ? "장중 손절" : "손절", `${num(st.v)}원 (올림)`, `+1R 도달로 처음 손절 ${num(h["무효화"])}원 → ${st.why} ${num(st.v)}원. 이 아래로 가도 손해 없음 (${amt(st.v, q)})`]);
     else lines.push(["손절", `${num(h["무효화"])}원`, `매수가 − 하루 평균 변동폭(ATR${h["ATR"] ? " " + num(h["ATR"]) + "원" : ""})과 구조 손절 중 가까운 쪽. 이탈 시 전량 정리 (${amt(h["무효화"], q)})`]);
     if (r1) {
       if (C >= r1) lines.push(["매도 ①", half > 0 ? `지금 ${half.toLocaleString()}주` : "지금 전량", `+1R(${num(r1)}원) 도달. 절반 익절 (${amt(C, half || q)}), 남은 물량 손절은 본전 이상으로`]);
       else lines.push(["매도 ①", half > 0 ? `${num(r1)}원에서 ${half.toLocaleString()}주` : `${num(r1)}원에서 전량`, `+1R(손절폭만큼 상승)에서 절반 익절 (${amt(r1, half || q)}), 남은 물량 손절을 매수가로${h["매물대저항"] && h["매물대저항"] > C && h["매물대저항"] < r1 ? ` · 그 전에 매물대 저항 ${num(h["매물대저항"])}원에서 막힐 수 있음` : ""}`]);
-      if (half > 0) lines.push(["매도 ②", `나머지 ${(q - half).toLocaleString()}주`, `종가가 10일선${h["MA10"] ? ` (${num(h["MA10"])}원)` : ""} 아래로 내려오면 정리`]);
+      if (half > 0) lines.push(["매도 ②", `나머지 ${(q - half).toLocaleString()}주`, `종가가 ${h["정리선일"] || 10}일선${(h["정리선"] ?? h["MA10"]) ? ` (${num(h["정리선"] ?? h["MA10"])}원)` : ""} 아래로 내려오면 정리${h["정리선일"] === 20 ? " · 상승장이라 20일선" : ""}`]);
     }
     const sv0 = st.moved ? st.v : h["무효화"];
     plans["단기"] = { lines, note: "백테스트로 검증된 운영 규칙 · 진입가에 지정가로만 매수(추격 금지) · 3~20거래일",
@@ -1762,7 +1763,7 @@ function renderHoldings(statsBox, append = false) {
       const ex0 = h["전문가"] || {};
       const short = r => r ? r.replace(/\s*\(.*\)/, "").replace("오닐 7~8% 손절·20~25% 익절", "오닐 규칙") : "";
       { const st = holdStop(h);
-        if (st.moved && st.close10) lvl("종가 손절 (10일선)", st.close10, `종가가 이 아래로 마감하면 정리 · 매수가 대비 ${pct(st.close10 / h["매수가"] - 1)}`);
+        if (st.moved && st.close10) lvl(`종가 손절 (${st.tn}일선)`, st.close10, `종가가 이 아래로 마감하면 정리 · 매수가 대비 ${pct(st.close10 / h["매수가"] - 1)}`);
         if (st.moved) lvl(st.close10 ? "장중 손절 (급락 대비)" : "손절 (올림)", st.v, `${st.why} · 매수가 대비 ${pct(st.v / h["매수가"] - 1)} · 처음 ${num(h["무효화"])}원`);
         else lvl("손절 참고", h["무효화"], [pct(h["손절까지"]), short(ex0["합의_손절_규칙"])].filter(Boolean).join(" · ")); }
       lvl(`1차 목표 (${h["1차목표근거"] || "단기 저항"})`, h["1차저항"], [h["저항까지"] == null ? null : pct(h["저항까지"]), short(ex0["합의_목표_규칙"])].filter(Boolean).join(" · "));
@@ -1774,12 +1775,12 @@ function renderHoldings(statsBox, append = false) {
         k.append(el("div", "vpnote", `매물대 저항 ${num(z)}~${num(h["매물대저항_상단"])}원 (현재가 대비 ${pct(z / h["종가"] - 1)})${rel}`));
       }
       { const st = holdStop(h);
-        const cc = candleChart(h["차트"], [...(st.close10 ? [{ p: st.close10, t: "종가손절(10일선)", k: "stop" }] : []), { p: st.v, t: st.moved ? "손절(올림)" : "손절", k: "stop" }, { p: h["매수가"], t: "매수", k: "buy" },
+        const cc = candleChart(h["차트"], [...(st.close10 ? [{ p: st.close10, t: `종가손절(${st.tn}일선)`, k: "stop" }] : []), { p: st.v, t: st.moved ? "손절(올림)" : "손절", k: "stop" }, { p: h["매수가"], t: "매수", k: "buy" },
           { p: h["1차저항"], t: "1차 목표", k: "tgt" }, { p: h["중기_목표"], t: "중기 목표", k: "tgt" }, { p: h["매물대저항"], t: "매물대 저항", k: "vp" },
           ...(h["차트"]?.c?.length && Math.abs(h["종가"] / h["차트"].c.at(-1) - 1) > 0.002 ? [{ p: h["종가"], t: "현재", k: "cur" }] : [])]);
         const fc = fold("candle", "차트 (90일 · 손절·목표·매물대)", cc); if (fc) k.append(fc); }
       { const tr = tfRow(h, h["종가"], { hold: true, rg: h["국면"] }); if (tr) k.append(tr); const f = flowLine(h); if (f) k.append(f); const fn = finLine(h); if (fn) k.append(fn); }
-      if (h["국면"]) k.append(el("div", `rr regline ${h["국면"] === "하락장" ? "bad" : ""}`, `${h["시장"] || ""} ${h["국면"]} → ${h["익절방식"] || ""}${h["익절1R"] ? ` · +1R ${num(h["익절1R"])}원 절반 익절 → 10일선 이탈 정리` : ""}`));
+      if (h["국면"]) k.append(el("div", `rr regline ${h["국면"] === "하락장" ? "bad" : ""}`, `${h["시장"] || ""} ${h["국면"]} → ${h["익절방식"] || ""}${h["익절1R"] ? ` · +1R ${num(h["익절1R"])}원 절반 익절 → ${h["정리선일"] || trailN(h["국면"])}일선 이탈 정리` : ""}`));
       { const hp = holdPlan(h); if (hp) k.append(hp); }
       const g = el("dl", "grid");
       kv(g, "MA 배열", h["MA배열"] || "-");
@@ -2254,7 +2255,7 @@ function renderPaper(full = false) {
       const c1 = el("td"); c1.append(el("b", null, r["종목명"])); c1.append(el("small", null, `${r["상태"]}${r["주문방식"] && r["상태"] === "주문 대기" ? `(${r["주문방식"]} ${num(r["진입"])})` : ""} · ${r["전략명"]} · ${r["국면"] || ""}${r["체결일"] ? ` · ${fmtD(r["체결일"])} 매수 · ${r["보유일"] ?? 0}일째` : ""}`)); tr.append(c1);
       tr.append(el("td", "n", r["체결가"] ? `${num(r["체결가"])}\n${r["수량"]}주` : "-"));
       tr.append(el("td", `n ${sign(r["수익률"])}`, r["평가가"] ? `${num(r["평가가"])}\n${P(r["수익률"])} ${W(r["손익금액"])}` : "-"));
-      tr.append(el("td", "n", `${num(r["현재손절"] ?? r["손절"])}\n${r["절반익절일"] ? "10일선" : num(r["익절1R"] ?? r["목표"])}`));
+      tr.append(el("td", "n", `${num(r["현재손절"] ?? r["손절"])}\n${r["절반익절일"] ? trailN(r["국면"]) + "일선" : num(r["익절1R"] ?? r["목표"])}`));
       tb.append(tr);
     }
     const w = el("div", "btwrap"); w.append(tb); k.append(w);
@@ -2330,7 +2331,7 @@ function paperLists(l, a, led) {
     tr.append(nameCell(r, `${D(r["체결일"])} 매수 · ${r["보유일"] ?? 0}일째 · ${r["전략명"]} · ${r["국면"] || ""}`));
     tr.append(el("td", "n", `${num(r["체결가"])}\n${r["수량"]}주`));
     tr.append(el("td", `n ${sign(r["수익률"])}`, `${num(r["평가가"])}\n${P(r["수익률"])}\n${W(r["손익금액"])}`));
-    tr.append(el("td", "n", `${num(r["현재손절"] ?? r["손절"])}\n${r["절반익절일"] ? "10일선" : num(r["익절1R"] ?? r["목표"])}`));
+    tr.append(el("td", "n", `${num(r["현재손절"] ?? r["손절"])}\n${r["절반익절일"] ? trailN(r["국면"]) + "일선" : num(r["익절1R"] ?? r["목표"])}`));
   }));
   // 주문 대기
   const wait = rows.filter((r) => r["상태"] === "주문 대기");
@@ -2541,7 +2542,7 @@ function renderPortfolioCompare(l, bt) {
   const pk = bt["코스피_고점"];
   if (pk) k.append(el("div", "rr", `코스피 종가 고점 ${fmtD(pk["날짜"])} ${Number(pk["종가"]).toLocaleString()} 기준으로 나눔. 같은 규칙을 두 구간에서 따로 돌려, 양쪽 모두 버티는 방식만 믿을 만합니다.`));
   const pb = bt["국면별_대응"];
-  if (pb) k.append(el("div", "rr", "운영 규칙(12/14~): 6종목 집중 + 진입가 지정가 매수 + 단기 스윙 A 청산(시나리오 18-A, 7년 검증 최선). 아래 국면별 대응(7·8번) 설명은 비교용: " + Object.entries(pb).map(([r, v]) => typeof v === "string" ? `${r} ${v}` : `${r} ${v.mode === "trail" ? "추적 손절(최고가−3×ATR)" : "1차 저항 익절"}·최대 ${v.hold}일·비중 ${Math.round(v.slot * 100)}%`).join(" / ") + " · 국면 = 지수 60일선·20일선 배열 + ADX(14)"));
+  if (pb) k.append(el("div", "rr", "운영 규칙(12/14~): 6종목 집중 + 진입가 지정가 매수 + 단기 스윙 A 청산, 절반 익절 뒤 정리선은 상승장 20일선·그 밖 10일선(시나리오 18-F, 7년 +33.1% · 18-A +25.5%). 아래 국면별 대응(7·8번) 설명은 비교용: " + Object.entries(pb).map(([r, v]) => typeof v === "string" ? `${r} ${v}` : `${r} ${v.mode === "trail" ? "추적 손절(최고가−3×ATR)" : "1차 저항 익절"}·최대 ${v.hold}일·비중 ${Math.round(v.slot * 100)}%`).join(" / ") + " · 국면 = 지수 60일선·20일선 배열 + ADX(14)"));
   for (const [w, rows] of Object.entries(pc)) {
     const dist = bt["코스피_국면분포"]?.[w];
     const first = Object.values(rows)[0] || {};
