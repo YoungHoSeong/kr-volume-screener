@@ -182,9 +182,6 @@ def main():
                                   encoding="utf-8")
 
 
-if __name__ == "__main__":
-    main()
-
 
 # ── 계좌 시뮬레이션: 6종목 한도 · 1천만 원 · 손절 비교 ─────────────────────────────
 def portfolio(W: dict, F: dict, ma25: pd.DataFrame, dev: pd.DataFrame, liq: pd.DataFrame, down: pd.Series | None,
@@ -287,3 +284,7 @@ def run_portfolio(a, W, F):
         log(f"[BNF 계좌 {k}] 누적 {v['누적']:+.1%} · MDD {v['최대낙폭']:+.1%} · 매매 {v['매매']} · 승률 {v['승률']} · "
             f"평균 {v['평균']:+.2%} · 최악 {v['최악']:+.1%} · −10%↓ {v['손실10%이상_비율']} · {yr}")
     return outs
+
+
+if __name__ == "__main__":
+    main()
