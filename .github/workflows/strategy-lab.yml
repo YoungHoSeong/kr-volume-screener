@@ -11,6 +11,9 @@ on:
       horizon_only:
         description: "보유 기간별 비교만 (true/false)"
         default: "false"
+      only:
+        description: "특정 검증만 (bnf = BNF 25일선 괴리)"
+        default: ""
 
 permissions:
   contents: write
@@ -39,10 +42,18 @@ jobs:
           git fetch origin data-cache
           git worktree add cache origin/data-cache
       - name: Data status (aggregates only)
+        if: ${{ inputs.only == '' }}
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: python krx_stats.py --json results/data_status.json
+      - name: Run BNF lab
+        if: ${{ inputs.only == 'bnf' }}
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          TZ: Asia/Seoul
+        run: python bnf_lab.py --start ${{ inputs.start }} --out results/lab
       - name: Run lab
+        if: ${{ inputs.only == '' }}
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
           TZ: Asia/Seoul
