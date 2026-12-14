@@ -136,6 +136,12 @@ def evaluate_holdings(hold: list[dict], md: S.MarketData, base: str, cfg: S.Conf
                     trail_stop, trail_why = max(cand_, key=lambda x: x[0])
                     trail_why = f"{trail_why} (+1R 도달 후 올린 손절)"
             row["추적손절"], row["추적손절근거"] = (round(trail_stop) if trail_stop else None), trail_why
+            # 알림용 두 손절: 장중(미리 걸어두는 스탑) · 종가(+1R 뒤 남은 물량은 종가가 10일선 아래면 정리)
+            moved_ = bool(row.get("익절1R") and close >= row["익절1R"])
+            intra = (row["추적손절"] or buy * 1.003) if moved_ else lv["무효화"]
+            row["장중손절"] = round(intra)
+            row["종가손절"] = row["MA10"] if moved_ and intra < row["MA10"] < close else None
+            row["종가손절근거"] = "10일선 종가 이탈" if row["종가손절"] else ("5거래일째 종가가 매수가 이하면 정리" if not moved_ else None)
             try:
                 import groups as G
                 row.update(G.horizons(hist["종가"]))
@@ -275,6 +281,7 @@ def ai_holdings(holdings: list[dict]) -> dict:
     items = [{"종목코드": h["종목코드"], "종목명": h.get("종목명"), "매수가": h["매수가"], "현재가": h.get("종가"),
               "가격기준": h.get("가격기준"), "수익률": h.get("수익률"), "MA배열": h.get("MA배열"),
               "MA20": h.get("MA20"), "MA60": h.get("MA60"), "수익률_5일": h.get("수익률_5일"), "수익률_20일": h.get("수익률_20일"),
+              "장중손절": h.get("장중손절"), "종가손절": h.get("종가손절"), "종가손절근거": h.get("종가손절근거"),
               "전문가규칙": h.get("전문가")} for h in holdings if h.get("전문가")]
     if not items:
         return {}
@@ -287,7 +294,7 @@ def ai_holdings(holdings: list[dict]) -> dict:
               "반드시: (1) 지금 차트가 어느 패턴에 가장 가까운지, (2) 손절 기준선들이 어디에 모여 있는지(밀집 구간), "
               "(3) 어떤 가격을 지키면 유효하고 어디를 이탈하면 무효인지, (4) 위쪽 저항: 근접저항(현재가 +3% 이내)이 있으면 "
               "'바로 위 근접 저항'으로, 합의_목표는 '그 위 목표선'으로 구분해 둘 다 쓴다. "
-              "운영 진입 규칙은 진입가 지정가 매수다(다음날 시가 추격 매수 금지, 진입가까지 내려올 때만 체결, 10거래일 대기). 운영 청산 규칙은 단기 스윙 A다: 손절은 입력의 무효화(매수가 − ATR 기준), +1R(익절1R)에서 절반 익절, 나머지는 10일선(MA10) 이탈 시 정리. 이 기준으로 지금 위치를 설명한다. "
+              "운영 진입 규칙은 진입가 지정가 매수다(다음날 시가 추격 매수 금지, 진입가까지 내려올 때만 체결, 10거래일 대기). 운영 청산 규칙은 단기 스윙 A다: 손절은 입력의 무효화(매수가 − ATR 기준), +1R(익절1R)에서 절반 익절, 나머지는 10일선(MA10) 이탈 시 정리. 이 기준으로 지금 위치를 설명한다. 손절은 반드시 두 가지로 쓴다: 장중손절(미리 걸어두는 가격)과 종가손절(값이 있으면 '종가가 그 아래 마감 시 정리', 없으면 종가손절근거). "
               "입력 수치만 쓰고, 매수·매도·비중을 지시하지 말고 '참고선'으로 표현한다. "
               "출력은 JSON 객체 하나만: {\"종목코드\": \"판단 문장\", ...}. 다른 텍스트 금지.")
     user = json.dumps(items, ensure_ascii=False, default=str, separators=(",", ":"))
@@ -333,12 +340,13 @@ def telegram_text(out: dict) -> str:
         for h in hs:
             flag = {"stop": "⛔", "near_stop": "⚠️", "target": "🎯"}.get(h.get("상태"), "·")
             us_ = h.get("미장연결")
-            L_.append(f"{flag} {h.get('종목명')} 손절 {h.get('무효화'):,} · 현재 {h.get('종가'):,} ({P(h.get('수익률'))})"
+            st_ = f"장중 손절 {h.get('장중손절') or h.get('무효화'):,}" + (f" · 종가 손절 {h['종가손절']:,}(10일선)" if h.get("종가손절") else "")
+            L_.append(f"{flag} {h.get('종목명')} {st_} · 현재 {h.get('종가'):,} ({P(h.get('수익률'))})"
                       f"{(' · +1R ' + format(h['익절1R'], ',')) if h.get('익절1R') else ''}"
                       f"{(' · 미국 ' + us_['그룹'] + ' ' + P(us_['등락'])) if us_ and us_.get('판정') != '보통' else ''}")
             if h.get("상태") in ("stop", "near_stop", "target"):
                 L_.append(f"   → {h.get('상태설명')}")
-        L_.append("   시가가 손절선 아래로 열리면 규칙상 시가 정리")
+        L_.append("   장중 손절은 스탑 주문으로 미리 · 종가 손절은 15:20쯤 현재가가 그 아래면 매도 · 시가가 장중 손절 아래로 열리면 시가 정리")
     near = out.get("진입참고_근처") or []
     if near:
         L_.append(f"🔎 오늘 진입 검토 {len(near)}건: " + ", ".join(n["종목명"] for n in near[:5]))
