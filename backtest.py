@@ -1494,7 +1494,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, sta
                 o.pop("자산곡선", None)
                 summary["포트폴리오_비교"][wname][sname] = o
                 log(f"[비교 {wname} {sname}] {o['누적수익률']:+.1%} · 승률 {o.get('승률')} · 매매 {o.get('매매수')} · MDD {o['최대낙폭']:+.1%}")
-            k = summary["포트폴리오_비교"][wname]["1 지금 규칙"]
+            k = summary["포트폴리오_비교"][wname].get("1 지금 규칙") or next(iter(summary["포트폴리오_비교"][wname].values()), {})
             log(f"  {wname} 지수: KOSPI {k.get('KOSPI_같은기간')} KOSDAQ {k.get('KOSDAQ_같은기간')}")
         summary["포트폴리오_6개월"] = {}
         trades_all = []
