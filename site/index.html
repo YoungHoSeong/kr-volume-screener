@@ -2212,7 +2212,7 @@ function renderPaper(full = false) {
   const names = Object.keys(pp["계좌"]);
   const a0 = Object.values(pp["계좌"])[0]?.["시작금액"];
   CUR.paper = names.includes(CUR.paper) ? CUR.paper : names[0];
-  const intro = el("div", "rr pp-intro", `매수 후보를 규칙대로 ${a0 ? Math.round(a0 / 1e4).toLocaleString("ko-KR") + "만원" : "1천만원"} 모의 계좌에서 사고팝니다. 수량은 계좌 위험 2%·국면별 비중 상한, 왕복 비용 0.3% 반영. '섹터·테마 기준'은 지수 국면 대신 종목의 업종·테마 추세로 살지 정하는 비교용 계좌입니다(지수는 비중만).`);
+  const intro = el("div", "rr pp-intro", `매수 후보를 규칙대로 ${a0 ? Math.round(a0 / 1e4).toLocaleString("ko-KR") + "만원" : "1천만원"} 모의 계좌에서 사고팝니다. 수량은 계좌 위험 2%·국면별 비중 상한, 왕복 비용 0.3% 반영. '섹터·테마 기준'은 지수 국면 대신 종목의 업종·테마 추세로 살지 정하는 비교용 계좌입니다(지수는 비중만). '급락 투매(BNF)'는 하락장에서 25일선보다 30% 넘게 빠진 종목을 다음날 시가에 1/6씩 사서 25일선 복귀나 5일 뒤 파는 관찰용 계좌입니다(손절 −15%, 12/14부터).`);
   if (!full) l.append(intro);
   const seg = el("div", "pp-seg");
   for (const n of names) {

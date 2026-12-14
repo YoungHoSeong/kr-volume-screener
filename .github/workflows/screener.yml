@@ -76,6 +76,16 @@ jobs:
         run: |
           python paper.py 2>&1 | sed '/로그인 ID/d'
 
+      - name: Paper account - BNF crash rebound
+        continue-on-error: true      # 관찰용 계좌 실패가 스크리너 결과 저장을 막지 않게
+        shell: bash
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          TZ: Asia/Seoul
+        run: |
+          python bnf_paper.py 2>&1 | sed '/로그인 ID/d'
+
       - name: AI brief
         continue-on-error: true      # AI 실패가 스크리너 결과 저장을 막지 않게
         env:
