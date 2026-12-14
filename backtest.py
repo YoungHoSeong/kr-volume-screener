@@ -180,7 +180,7 @@ class _SigCheckpoint:
     """백테스트 신호 체크포인트 (cache/btsig/<규칙 지문>.enc, data-cache 브랜치에 암호화 보관).
     규칙 지문 = 신호를 만드는 코드 파일들의 해시. 코드가 바뀌면 새 지문이라 옛 신호를 쓰지 않는다."""
 
-    LEGACY: dict = {"90f15440648b": "3decbce29654", "25cb992837a6": "3decbce29654"}   # 새 지문 → 같은 신호 코드의 옛 지문 (지문 계산 방식 변경 전 체크포인트 재사용)
+    LEGACY: dict = {"90f15440648b": "3decbce29654", "25cb992837a6": "3decbce29654", "746a7a51be74": "3decbce29654"}   # 새 지문 → 같은 신호 코드의 옛 지문 (지문 계산 방식 변경 전 체크포인트 재사용)
     FILES = ("backtest.py", "screener.py", "expert_rules.py", "patterns.py", "levels.py", "groups.py", "fundamentals.py")
 
     def __init__(self):
@@ -584,7 +584,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                   us_prio: bool = False, entry_close: bool = False, candle: str | None = None,
                   turn_try: bool = False, us_crash: bool = False, no_oversold: bool = False,
                   sup_stop: bool = False, fin: str | None = None,
-                  trail_ma: int = 10, profit_ma: int | None = None,
+                  trail_ma: int = 10, profit_ma: int | None = None, trail_up: int | None = None, day3: bool = False,
                   capital: float = 10_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -742,7 +742,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                     o = {**o, "손절": stop0}
                     atr = atr0
                 pos[t] = {**o, "매수가": fill, "수량": q, "매수일": d, "보유일": 0, "모드": ex.get("mode", "target"),
-                          "보유한도": 20 if short else ex.get("hold", hold), "ATR": atr, "최고가": fill, "초기손절": o["손절"],
+                          "보유한도": (3 if day3 else 20) if short else ex.get("hold", hold), "ATR": atr, "최고가": fill, "초기손절": o["손절"],
                           "추가수량": q2, "원가": q * fill, "회수": 0.0, "절반매도": False, "총수량": q,
                           "갭체크": o["방식"] == "종가", "hz": hz, "단계": 0}
                 if hz:
@@ -807,7 +807,9 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                 elif short == "C" and op > 0 and cl / op - 1 >= 0.05 and cl > p["매수가"]:
                     out = (cl, "장대양봉 익절")
                 else:
-                    if short == "A" and not p["절반매도"] and p["보유일"] < 5 and hi >= p["매수가"] + R:
+                    if day3 and short == "A" and hi >= p["매수가"] + R:      # 단타: +1R 에서 전량
+                        out = (p["매수가"] + R if first else max(op, p["매수가"] + R), "단타 +1R 전량")
+                    elif short == "A" and not p["절반매도"] and p["보유일"] < 5 and hi >= p["매수가"] + R:
                         sp = p["매수가"] + R if first else max(op, p["매수가"] + R)
                         qh = p["수량"] // 2
                         if qh > 0:
@@ -818,14 +820,20 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                         p["손절"] = max(p["손절"], lo * 0.995) if lo * 0.995 < p["매수가"] else p["손절"]
                     p["보유일"] += 1
                     h = hist[t]; k = h.index.get_loc(pd.Timestamp(d))
-                    ma10 = float(h["종가"].iloc[max(0, k - trail_ma + 1):k + 1].mean())
+                    tm_ = trail_up if (trail_up and p.get("국면") == "상승장") else trail_ma
+                    ma10 = float(h["종가"].iloc[max(0, k - tm_ + 1):k + 1].mean())
+                    ma5_ = float(h["종가"].iloc[max(0, k - 4):k + 1].mean()) if day3 else None
                     map_ = float(h["종가"].iloc[max(0, k - profit_ma + 1):k + 1].mean()) if profit_ma else None
-                    if p["보유일"] >= p["보유한도"]:
+                    if out:
+                        pass
+                    elif p["보유일"] >= p["보유한도"]:
                         out = (cl, "기간만료")
+                    elif day3 and cl < ma5_:
+                        out = (cl, "단타 5일선 이탈")
                     elif p["보유일"] == 5 and not p["절반매도"] and cl <= p["매수가"]:
                         out = (cl, "시간 손절(5일 무반응)")
                     elif short == "A" and p["절반매도"] and cl < ma10:
-                        out = (cl, f"{trail_ma}일선 이탈")
+                        out = (cl, f"{tm_}일선 이탈")
                     elif short == "A" and map_ and cl < map_ and cl > p["매수가"] * 1.003:
                         out = (cl, f"수익 중 {profit_ma}일선 이탈")       # 수익이 남아 있을 때 짧은 선 이탈이면 챙긴다
                 if out:
@@ -945,6 +953,19 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                     "월별수익률": monthly(eq, capital)})
     out["자산곡선"] = {d: round(float(v)) for d, v in eq.iloc[::5].items()}
     return out, tr
+
+
+
+_SIM_SHARED = None
+
+
+def _sim_task(t):
+    """병렬 시나리오 한 칸 (구간, 시나리오) — fork 된 프로세스에서 공유 데이터로 실행"""
+    allsig, hist, idx = _SIM_SHARED
+    _, wdays, _, kw = t
+    o, _ = portfolio_sim(allsig, hist, idx, wdays, **kw)
+    o.pop("자산곡선", None)
+    return o
 
 
 def regime_of(res: pd.DataFrame, idx: dict) -> pd.Series:
@@ -1425,6 +1446,8 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, sta
                 ("18-B 18-A + 절반 익절 뒤 5일선 이탈 정리", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_ma": 5}),
                 ("18-C 18-A + 수익 중 5일선 이탈이면 바로 정리", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "profit_ma": 5}),
                 ("18-D 18-A + 둘 다(5일선)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_ma": 5, "profit_ma": 5}),
+                ("18-F 18-A + 상승장에서만 20일선(그 밖은 10일선)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_up": 20}),
+                ("38 단타: 진입가 지정가 · 최대 3일 · +1R 전량 · 종가 5일선 이탈 정리", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "day3": True}),
                 ("18-E 18-A + 절반 익절 뒤 20일선 이탈 정리", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_ma": 20}),
                 ("19 16번 + 업종 추세로 매수 결정(지수는 비중만)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "group_gate": "sector"}),
                 ("20 16번 + 업종·테마 추세로 매수 결정(지수는 비중만)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "group_gate": "sector_theme"}),
@@ -1487,11 +1510,25 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, sta
             scen = [x for x in scen if x[0].split()[0] in only]
             log(f"  시나리오 {len(scen)}개만: {', '.join(x[0] for x in scen)}")
         summary["포트폴리오_비교"] = {}
+        # 구간 × 시나리오를 CPU 수만큼 동시에 (fork 로 신호·시세를 복사 없이 공유)
+        global _SIM_SHARED
+        _SIM_SHARED = (allsig, hist, idx)
+        tasks = [(wname, wdays, sname, kw) for wname, wdays in windows.items() for sname, kw in scen]
+        res_ = {}
+        nproc = min(len(tasks), os.cpu_count() or 1)
+        if nproc > 1:
+            import multiprocessing as mp
+            from concurrent.futures import ProcessPoolExecutor
+            with ProcessPoolExecutor(nproc, mp_context=mp.get_context("fork")) as ex_:
+                for (wn, sn), o in zip([(a, c) for a, _, c, _ in tasks], ex_.map(_sim_task, tasks)):
+                    res_[(wn, sn)] = o
+        else:
+            for t_ in tasks:
+                res_[(t_[0], t_[2])] = _sim_task(t_)
         for wname, wdays in windows.items():
             summary["포트폴리오_비교"][wname] = {}
             for sname, kw in scen:
-                o, _ = portfolio_sim(allsig, hist, idx, wdays, **kw)
-                o.pop("자산곡선", None)
+                o = res_[(wname, sname)]
                 summary["포트폴리오_비교"][wname][sname] = o
                 log(f"[비교 {wname} {sname}] {o['누적수익률']:+.1%} · 승률 {o.get('승률')} · 매매 {o.get('매매수')} · MDD {o['최대낙폭']:+.1%}")
             k = summary["포트폴리오_비교"][wname].get("1 지금 규칙") or next(iter(summary["포트폴리오_비교"][wname].values()), {})
