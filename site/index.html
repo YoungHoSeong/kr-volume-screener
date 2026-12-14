@@ -105,6 +105,7 @@
   .seednote.warn { color: var(--warn); }
   .plan-tabs { display: flex; gap: 6px; margin: 8px 0 4px; }
   .plan-tab { flex: 1; padding: 6px 0; border-radius: 8px; border: 1px solid var(--line, #2a3340); background: transparent; color: inherit; font: inherit; font-size: 13px; cursor: pointer; }
+  .sect-tabs { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 6px 0; margin: 0 0 8px; }
   .plan-tab.on { background: var(--accent, #3b82f6); border-color: transparent; color: #fff; font-weight: 600; }
   .sect-n { font-size: 14px; color: var(--sub); font-weight: 600; }
   .pl-card { padding-top: 6px; } .pl-card .btwrap, .pl-card .rtab { margin-top: 0; } .pl-card .rtab tr:first-child th { border-top: 0; }
@@ -750,6 +751,32 @@ function merged(day) {
   const wr = (it) => (it.ents.some((e) => e.key === "bottom") ? 0 : it.ents.some((e) => e.key === "shotwatch" || e.key === "shot") ? 1 : 2);
   watch.sort((a, b) => wr(a) - wr(b) || (rrOk(b.primary.c) - rrOk(a.primary.c)) || ((b.primary.c["총점"] ?? 0) - (a.primary.c["총점"] ?? 0)));
   return { buy, watch };
+}
+
+// 업종·테마·주도주 탭: 소제목(h2.sect)마다 따로 보는 메뉴로 나눈다 (한 화면에 길게 쌓이지 않게)
+function sectTabs(l) {
+  const LABEL = (t) => t.startsWith("코스닥150") ? "코스닥150" : t === "테마 강도" ? "테마" : t;
+  const ORDER = ["업종 추세", "주도주", "테마", "코스닥150"];
+  const panes = [];
+  for (const node of [...l.children]) {
+    if (node.matches?.("h2.sect")) panes.push({ name: LABEL(node.textContent.trim()), nodes: [] });
+    else if (panes.length) panes[panes.length - 1].nodes.push(node);
+    node.remove();
+  }
+  panes.sort((a, b) => ORDER.indexOf(a.name) - ORDER.indexOf(b.name));
+  const bar = el("div", "plan-tabs sect-tabs"), body = el("div");
+  const show = (n) => {
+    CUR.secTab = n;
+    bar.querySelectorAll(".plan-tab").forEach((b) => b.classList.toggle("on", b.dataset.n === n));
+    body.replaceChildren(...(panes.find((p) => p.name === n)?.nodes || []));
+    signColor(body);
+  };
+  for (const p of panes) {
+    const b = el("button", "plan-tab", p.name); b.type = "button"; b.dataset.n = p.name; b.onclick = () => show(p.name);
+    bar.append(b);
+  }
+  l.append(bar, body);
+  show(panes.some((p) => p.name === CUR.secTab) ? CUR.secTab : panes[0]?.name);
 }
 
 function renderLeadersThemes(l, day) {
@@ -1703,6 +1730,7 @@ function render() {
     } else {
       for (const r of ds.candidates) l.append(sectorCard(r));
     }
+    sectTabs(l);
     $("excl").replaceChildren(el("span", "chip", "해당 없음"));
     footer(m);
     return;
