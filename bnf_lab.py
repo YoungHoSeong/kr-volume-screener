@@ -187,12 +187,13 @@ def main():
 def portfolio(W: dict, F: dict, ma25: pd.DataFrame, dev: pd.DataFrame, liq: pd.DataFrame, down: pd.Series | None,
               start: str, end: str, *, band=-0.20, stop: float | None = None, slots=6, hold=5, cap=10_000_000,
               down_only=True, rank="deep", val: pd.DataFrame | None = None, bad: pd.DataFrame | None = None,
-              seed=3) -> dict:
+              seed=3, low: pd.DataFrame | None = None) -> dict:
     """신호 다음날 시가 매수(종목당 자산의 1/slots), 종가가 25일선 이상이면 다음날 시가 매도, 최대 hold일, 손절 stop(−x)."""
     o, h, l_, c = (W["시가"].to_numpy(float), F["h"].to_numpy(float), F["l"].to_numpy(float), F["c"].to_numpy(float))
     m25, dv, lq = ma25.to_numpy(float), dev.to_numpy(float), liq.to_numpy(bool)
     vv = val.to_numpy(float) if val is not None else None
     bd = bad.to_numpy(bool) if bad is not None else None
+    lw = low.to_numpy(bool) if low is not None else None
     rng = np.random.default_rng(seed)
     idx = list(F["c"].index)
     dn = down.reindex(F["c"].index).fillna(False).to_numpy() if down is not None else np.ones(len(idx), bool)
@@ -238,6 +239,8 @@ def portfolio(W: dict, F: dict, ma25: pd.DataFrame, dev: pd.DataFrame, liq: pd.D
             ok_ = lq[i] & np.isfinite(dv[i]) & (dv[i] <= band)
             if bd is not None:
                 ok_ &= ~bd[i]
+            if lw is not None:
+                ok_ &= ~lw[i]
             cand = [j for j in np.nonzero(ok_)[0] if j not in pos]
             if cand:
                 if rank == "deep":
@@ -266,10 +269,11 @@ def portfolio(W: dict, F: dict, ma25: pd.DataFrame, dev: pd.DataFrame, liq: pd.D
 
 def _pf(task):
     name, kw = task
-    W, F, ma25, dev, liq, down, start, end, val20, bad = _G
+    W, F, ma25, dev, liq, down, start, end, val20, bad, lows = _G
     kw = dict(kw)
     nb = kw.pop("nb", False)
-    return name, portfolio(W, F, ma25, dev, liq, down, start, end, val=val20, bad=bad if nb else None, **kw)
+    lowf = kw.pop("lowf", "none")
+    return name, portfolio(W, F, ma25, dev, liq, down, start, end, val=val20, bad=bad if nb else None, low=lows[lowf], **kw)
 
 
 def run_portfolio(a, W, F):
@@ -290,15 +294,21 @@ def run_portfolio(a, W, F):
             if r_ < len(c.index):
                 bad.iloc[r_:r_ + 5, bad.columns.get_loc(col)] = True
     log(f"[BNF] 악재 공시 표시 칸 {int(bad.to_numpy().sum())}")
+    # 52주 신저가: (a) 최근 5일 안에 250일 최저가 갱신, (b) 종가가 250일 최저가의 3% 이내
+    lo250 = F["l"].rolling(250, min_periods=120).min()
+    newlow = (F["l"] <= lo250).rolling(5, min_periods=1).max().fillna(0).astype(bool)
+    near = (c <= lo250 * 1.03).fillna(False)
+    log(f"[BNF] 신저가 표시 칸: 최근5일 {int(newlow.to_numpy().sum())} · 3%이내 {int(near.to_numpy().sum())}")
     global _G
-    _G = (W, F, ma25, dev, liq, down, a.start, a.end, val20, bad)
+    _G = (W, F, ma25, dev, liq, down, a.start, a.end, val20, bad, {"none": None, "new5": newlow, "near3": near})
     V = []
     for band in (-0.20, -0.30):
         for stop in (-0.10, -0.15):
-            for rank in ("deep", "liquid", "shallow", "random"):
-                for nb in (False, True):
-                    V.append((f"하락장·25일선{int(band*100)}%·손절{int(stop*100)}%·{dict(deep='깊은순', liquid='거래대금순', shallow='얕은순', random='무작위')[rank]}"
-                              + ("·악재제외" if nb else ""), {"band": band, "stop": stop, "rank": rank, "nb": nb}))
+            for rank in ("deep", "liquid", "random"):
+                for lowf in ("none", "new5", "near3"):
+                    V.append((f"하락장·25일선{int(band*100)}%·손절{int(stop*100)}%·{dict(deep='깊은순', liquid='거래대금순', random='무작위')[rank]}·"
+                              + dict(none="신저가 포함", new5="5일내 신저가 제외", near3="저점 3%내 제외")[lowf],
+                              {"band": band, "stop": stop, "rank": rank, "lowf": lowf}))
     import multiprocessing as mp
     from concurrent.futures import ProcessPoolExecutor
     import os
