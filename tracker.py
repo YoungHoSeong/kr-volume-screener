@@ -4,7 +4,7 @@
 
 규칙 (모든 전략 공통, 기록 시점에 고정)
 - 진입: 대기형(현재가가 진입참고 +3% 위, 슈팅 전략 등)은 신호 후 10거래일 안에 저가가 진입참고 이하로 오면 체결
-        (체결가 = min(시가, 진입참고)), 못 오면 '미체결'. 그 외는 신호 다음 거래일 시가.
+        (체결가 = min(시가, 진입참고)), 못 오면 '미체결'. 체결 전에 종가가 진입참고 +20%를 넘으면 그날 '미체결'(신호 무효)로 끝낸다. 그 외는 신호 다음 거래일 시가.
 - 청산: 시가가 손절 이하 → 시가 청산, 장중 손절 터치 → 손절가, 고가가 목표 도달 → 목표가.
         같은 날 둘 다 닿으면 보수적으로 손절. 진입 후 20거래일째 종가로 기간만료.
 - 비교: 같은 기간 해당 시장 지수 수익률.
@@ -28,6 +28,7 @@ import screener as S
 OUT, RES = Path("out"), Path("results")
 TRK = RES / "tracking"
 WAIT_DAYS, HOLD_DAYS, DEDUP_DAYS = 10, 20, 10
+RUNAWAY = 1.20   # 대기 중 종가가 진입가의 이 배수를 넘으면 신호 무효
 STRATS = [("bottom", "바닥 패턴 완성", "candidates_bottom.csv"), ("pullback", "눌림목", "candidates_pullback.csv"), ("surge", "거래량 급증", "candidates.csv"),
           ("quiet", "조용한 매집", "candidates_quiet.csv"), ("dryup", "거래량 고갈 후 첫 증가", "candidates_dryup.csv"),
           ("reversal", "추세 전환", "candidates_reversal.csv"), ("shot", "슈팅 후 첫 눌림", "candidates_shot.csv")]
@@ -154,6 +155,10 @@ def score_one(r: dict, h: pd.DataFrame, ib: pd.DataFrame | None) -> dict:
             if float(h["저가"].iloc[k]) <= entry:
                 fill = (k, min(float(h["시가"].iloc[k]), entry))
                 break
+            if r.get("상태") == "대기" and float(h["종가"].iloc[k]) > entry * RUNAWAY:   # 안 사진 채 급등 → 신호 무효
+                r.update(상태="미체결", 청산사유="체결 전 진입가 +20% 초과 급등 — 신호 무효",
+                         최근가=round(float(h["종가"].iloc[-1]), 2), 최근일=h.index[-1].strftime("%Y%m%d"))
+                return r
         if fill is None:
             r.update(최근가=round(float(h["종가"].iloc[-1]), 2), 최근일=h.index[-1].strftime("%Y%m%d"))   # 대기 중에도 현재가 표시
             if p + WAIT_DAYS <= len(h):

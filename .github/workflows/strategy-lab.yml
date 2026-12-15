@@ -12,7 +12,7 @@ on:
         description: "보유 기간별 비교만 (true/false)"
         default: "false"
       only:
-        description: "특정 검증만 (bnf = BNF 25일선 괴리, bnf_pf = 그 계좌 시뮬레이션)"
+        description: "특정 검증만 (bnf = BNF 25일선 괴리, bnf_pf = 그 계좌 시뮬레이션, early = 바닥 패턴 진입 시점 비교)"
         default: ""
 
 permissions:
@@ -52,6 +52,12 @@ jobs:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
           TZ: Asia/Seoul
         run: python bnf_lab.py --start ${{ inputs.start }} --out results/lab $([ "${{ inputs.only }}" = "bnf_pf" ] && echo --portfolio)
+      - name: Run early-entry lab
+        if: ${{ inputs.only == 'early' }}
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          TZ: Asia/Seoul
+        run: python early_lab.py --start ${{ inputs.start }} --out results/lab
       - name: Run lab
         if: ${{ inputs.only == '' }}
         env:

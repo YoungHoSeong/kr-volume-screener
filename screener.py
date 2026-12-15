@@ -1249,6 +1249,10 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         cands = [(PT.levels(p, float(r["종가"]), "throwback" if p.get("되돌림진입") else "breakout"), p) for p in bp.values()]
         cands.sort(key=lambda x: (not x[0]["손익비_통과"], -(x[0]["손익비_진입참고"] or -9)))
         lv, p = cands[0]
+        why = PT.chase_reason(sanitize(hists[t])["종가"], lv["진입참고"])   # 이미 급등해 진입가가 의미 없는 종목 제외
+        if why:
+            g_drop[why] = g_drop.get(why, 0) + 1
+            continue
         r.update(lv)
         r["패턴"] = " · ".join(x["패턴"] for x in bp.values())
         r["패턴상세"] = " / ".join(f"{x['패턴']}: " + ", ".join(f"{k} {v}" for k, v in x.items() if k != "패턴") for x in bp.values())

@@ -162,6 +162,77 @@ def bottom_patterns(h: pd.DataFrame, cfg, within: int = 1) -> dict:
     return out
 
 
+def forming_at(lo: np.ndarray, hi: np.ndarray, c: np.ndarray, v: np.ndarray, t: int, lows: list | None = None) -> dict | None:
+    """쌍바닥 '완성 직전' (넥라인 돌파 전). t = 기준일 위치, t 이후 값은 쓰지 않는다. 7년 검증(early_lab.py)과 스크리너가 같은 함수를 쓴다.
+    - 두 번째 저점 j: 최근 2~10봉 전의 저점, 이후 더 낮은 저가 없음 (7봉 확정을 기다리지 않음)
+    - 첫 저점 i: 좌우 7봉 확정 저점, 간격 15~80봉, 높이 차 ±4%, 진짜 바닥·직전 30% 하락 조건은 쌍바닥과 같음
+    - 두 번째 저점 거래량 < 첫 번째, 종가가 5일선 위, 아직 넥라인보다 5% 이상 아래
+    - 손절 = 두 번째 저점 −2% (최대 −8%), 1차 목표 = 넥라인(손익비 1.5 이상), 2차 목표 = 넥라인 + 패턴 높이"""
+    if t < 140:
+        return None
+    a = t - 10
+    j = a + int(np.argmin(lo[a:t + 1]))
+    if not (2 <= t - j <= 10) or lo[j] > lo[j - 7:j + 1].min():
+        return None
+    if not c[t] > c[t - 4:t + 1].mean():
+        return None
+    l2 = lo[j]
+    if lows is None:
+        s0 = max(0, j - 95)
+        lows = [x + s0 for x in _pivots(lo[s0:t + 1], hi[s0:t + 1], w=7)[0]]
+    for i in reversed(lows):
+        if i > j - 15 or i < 120:
+            continue
+        if i < j - 80:
+            break
+        l1 = lo[i]
+        if abs(l2 / l1 - 1) > 0.04 or lo[i:t + 1].min() < min(l1, l2):
+            continue
+        low, neck = min(l1, l2), hi[i:j + 1].max()
+        if neck < low * 1.12 or c[t] > neck * 0.95 or c[j:t + 1].max() > neck:
+            continue
+        if _prior_drop(hi, low, i) > -0.30 or not _true_bottom(lo, c, low, j):
+            continue
+        if float(v[j - 2:min(j + 3, t + 1)].mean()) >= _vol_around(v, i):
+            continue
+        stop = max(l2 * 0.98, c[t] * 0.92)
+        if stop >= c[t] or (neck - c[t]) / (c[t] - stop) < 1.5:
+            continue
+        return {"i": i, "j": j, "넥라인": float(neck), "손절": float(stop), "목표1": float(neck),
+                "목표2": float(neck + neck - low), "패턴높이": float(neck / low - 1)}
+    return None
+
+
+def forming_bottom(h: pd.DataFrame) -> dict | None:
+    """스크리너용: 마지막 날 기준 쌍바닥 완성 직전 판정 → 후보 레벨"""
+    g = h.tail(460)
+    lo, hi, c, v = (g[k].values.astype(float) for k in ("저가", "고가", "종가", "거래량"))
+    r = forming_at(lo, hi, c, v, len(c) - 1)
+    if not r:
+        return None
+    close, stop, neck = c[-1], r["손절"], r["넥라인"]
+    rr = round((neck - close) / (close - stop), 2)
+    return {"패턴": "쌍바닥 완성 직전", "저점1일": g.index[r["i"]].strftime("%Y%m%d"), "저점2일": g.index[r["j"]].strftime("%Y%m%d"),
+            "넥라인": round(neck), "넥라인까지": round(float(neck / close - 1), 4), "패턴높이": round(r["패턴높이"], 4),
+            "진입참고": round(close), "무효화": round(stop), "1차저항": round(neck), "2차저항": round(r["목표2"]),
+            "손익비_진입참고": rr, "손익비_현재가": rr, "손익비_판정": "양호" if rr >= 2 else "보통", "손익비_통과": rr >= 1.5,
+            "손절근거": "두 번째 바닥 -2% (최대 -8%)", "목표근거": "넥라인(두 바닥 사이 고점)",
+            "진입방식": "완성 직전", "진입근거": f"두 번째 바닥을 지키는 중 — 넥라인({neck:,.0f}원) 돌파 전", "진입상태": "지금 구간"}
+
+
+def chase_reason(c: pd.Series, entry: float | None = None) -> str | None:
+    """추격 구간이면 이유를 돌려준다 (바닥 패턴 목록 제외용). c = 종가 시계열(마지막 값 = 기준일)"""
+    c = c.astype(float)
+    if entry and c.iloc[-1] > entry * 1.10:
+        return "진입가보다 10% 넘게 위"
+    if len(c) > 5 and c.iloc[-1] / c.iloc[-6] - 1 >= 0.30:
+        return "5일 +30% 이상 급등"
+    up = (c.pct_change() >= 0.29).tail(10).astype(int)         # 종가 상한가
+    if int(up.rolling(2).sum().max() or 0) >= 2:
+        return "최근 10일 안 2연속 이상 상한가"
+    return None
+
+
 def levels(p: dict, close: float, mode: str = "breakout") -> dict:
     """패턴 레벨 → 진입·손절·목표·손익비
     mode='breakout': 돌파 종가 진입 / mode='throwback': 넥라인 +2%까지 되돌림(눌림) 대기 진입"""
