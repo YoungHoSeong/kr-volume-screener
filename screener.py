@@ -1018,6 +1018,12 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                     fm = None
                 if fm:
                     row["_forming"] = fm
+                try:
+                    wp = PT.wick_pullback(h)                     # 바닥 윗꼬리 후 눌림 (수급은 뒤에서 확인)
+                except Exception:  # noqa: BLE001
+                    wp = None
+                if wp:
+                    row["_wick"] = wp
         try:
             row.update(G.horizons(h["종가"]))                    # 종목 단기·중기·장기 추세
         except Exception:  # noqa: BLE001
@@ -1256,6 +1262,29 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     res_h.sort(key=lambda x: (-x["총점"], -(x.get("RS") or 0)))
     print(f"  쌍바닥 완성 직전 {len(res_h)}종목 → 표시 {min(len(res_h), BOTTOM_MAX)}", file=sys.stderr)
     res_h = res_h[:BOTTOM_MAX]
+
+    # 바닥 윗꼬리 후 눌림 + 20일 수급(외국인+기관+기타법인 순매수 합 > 0, 검증과 같은 정의)
+    res_i, n_w = [], sum(1 for r in rows.values() if r.get("_wick"))
+    if n_w:
+        try:
+            parts = [md.net_purchase(tdays[-20], d, mkt, inv)["순매수거래대금"]
+                     for inv in ("외국인", "기관합계", "기타법인") for mkt in ("KOSPI", "KOSDAQ")]
+            smart = pd.concat(parts).groupby(level=0).sum()
+        except Exception as e:  # noqa: BLE001
+            print(f"  윗꼬리 수급 조회 실패 — 목록 생략: {type(e).__name__}", file=sys.stderr)
+            smart = pd.Series(dtype=float)
+        for t, r0 in rows.items():
+            wp = r0.get("_wick")
+            if not wp or not smart.get(t, 0) > 0 or PT.chase_reason(sanitize(hists[t])["종가"]):
+                continue
+            r = {k: v for k, v in r0.items() if not k.startswith("_")}
+            r.update(wp)
+            r["합산순매수_20일"] = int(smart[t])
+            r["총점"] = int(min(100, 50 + 12 * min(wp["손익비_진입참고"], 3) + (10 if wp["신호첫날"] else 0)))
+            r["제안등급"] = "윗꼬리 눌림"
+            res_i.append(r)
+        res_i.sort(key=lambda x: (not x["신호첫날"], -x["총점"]))
+    print(f"  바닥 윗꼬리 후 눌림 {n_w}종목 → 수급 통과 {len(res_i)} (오늘 첫 신호 {sum(1 for r in res_i if r['신호첫날'])})", file=sys.stderr)
     res_g, g_drop, g_kind = [], {}, {}
     for t, r0 in rows.items():
         bp = r0.get("_bottom")
@@ -1347,7 +1376,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     # 차트용 일봉 (후보·관찰 카드에 그릴 종목만)
     try:
         import charts as CH
-        codes = {r.get("종목코드") for lst in (res_a, res_b, res_c, res_d, res_e, res_f, res_g, res_h, watch) for r in (lst or [])}
+        codes = {r.get("종목코드") for lst in (res_a, res_b, res_c, res_d, res_e, res_f, res_g, res_h, res_i, watch) for r in (lst or [])}
         ch = {}
         for t in sorted(c for c in codes if c and c in hists):
             sr = CH.series(sanitize(hists[t]))
@@ -1360,7 +1389,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         print(f"  차트 데이터 실패: {type(e).__name__}", file=sys.stderr)
     _write(out_dir, d, cfg, res_a, excluded, calendar_flags(base),
            {"quiet": (res_b, rej_b), "dryup": (res_c, rej_c), "reversal": (res_d, rej_d), "pullback": (res_e, rej_e),
-            "shot": (res_f, rej_f), "bottom": (res_g, {}), "forming": (res_h, {})},
+            "shot": (res_f, rej_f), "bottom": (res_g, {}), "forming": (res_h, {}), "wick": (res_i, {})},
            sectors, regimes)
     print(f"[완료] {out_dir}", file=sys.stderr)
 
@@ -1382,6 +1411,8 @@ STRATEGIES = {
                "파일": "candidates_bottom.csv"},
     "forming": {"이름": "쌍바닥 완성 직전", "설명": "첫 바닥 근처까지 다시 내려왔다가 거래량이 줄며 두 번째 저점을 지키고 있고, 아직 넥라인을 넘지 않은 종목",
                 "파일": "candidates_forming.csv"},
+    "wick": {"이름": "바닥 윗꼬리 후 눌림", "설명": "바닥권에서 거래량 실린 윗꼬리가 나온 뒤 그 저가를 지키며 거래량이 줄어든 눌림, 20일 외국인·기관·기타법인 순매수",
+             "파일": "candidates_wick.csv"},
 }
 
 

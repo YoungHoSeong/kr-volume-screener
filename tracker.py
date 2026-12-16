@@ -9,6 +9,8 @@
         같은 날 둘 다 닿으면 보수적으로 손절. 진입 후 20거래일째 종가로 기간만료.
 - 비교: 같은 기간 해당 시장 지수 수익률.
 수수료·세금·슬리피지는 반영하지 않는다.
+- 바닥 윗꼬리 후 눌림(wick): 7년 검증과 같은 청산(손절 = 윗꼬리 저가 −2%·최대 −8%, 윗꼬리 고가에서 절반 익절 후 본전 손절, 2차 목표·40거래일).
+복기: 끝난 매매마다 실패 이유를 정해진 기준으로 하나씩 붙여 쌓는다. 기록만 하고 매매 규칙은 자동으로 바꾸지 않는다.
 
 python tracker.py --date 20261210   # 그날 스크리너 결과(out/20261210)를 등록하고 전체 채점
 """
@@ -29,12 +31,13 @@ OUT, RES = Path("out"), Path("results")
 TRK = RES / "tracking"
 WAIT_DAYS, HOLD_DAYS, DEDUP_DAYS = 10, 20, 10
 RUNAWAY = 1.20   # 대기 중 종가가 진입가의 이 배수를 넘으면 신호 무효
-STRATS = [("forming", "쌍바닥 완성 직전", "candidates_forming.csv"), ("bottom", "바닥 패턴 완성", "candidates_bottom.csv"), ("pullback", "눌림목", "candidates_pullback.csv"), ("surge", "거래량 급증", "candidates.csv"),
+REVIEW_MIN = 30     # 같은 전략이 이만큼 끝나기 전에는 규칙을 바꾸지 않는다
+STRATS = [("wick", "바닥 윗꼬리 후 눌림", "candidates_wick.csv"), ("forming", "쌍바닥 완성 직전", "candidates_forming.csv"), ("bottom", "바닥 패턴 완성", "candidates_bottom.csv"), ("pullback", "눌림목", "candidates_pullback.csv"), ("surge", "거래량 급증", "candidates.csv"),
           ("quiet", "조용한 매집", "candidates_quiet.csv"), ("dryup", "거래량 고갈 후 첫 증가", "candidates_dryup.csv"),
           ("reversal", "추세 전환", "candidates_reversal.csv"), ("shot", "슈팅 후 첫 눌림", "candidates_shot.csv")]
 COLS = ["신호일", "전략", "전략명", "구분", "국면", "청산방식", "종목코드", "종목명", "시장", "신호종가", "진입참고", "손절", "목표", "진입방식",
         "손익비", "고수조건", "총점", "상태", "체결일", "체결가", "청산일", "청산가", "청산사유", "수익률", "R", "지수수익률",
-        "최근가", "최근일"]
+        "최근가", "최근일", "패턴손절", "최대상승", "최대하락", "복기", "복기확정"]
 
 
 def log(*a):
@@ -78,10 +81,12 @@ def register(picks: pd.DataFrame, day: str) -> pd.DataFrame:
                 continue
             if prev == day:
                 continue
+            if key == "wick" and str(r.get("신호첫날")) != "True":       # 윗꼬리 하나에 한 번만 (검증과 같게)
+                continue
             close = float(r["종가"])
             new.append({"신호일": day, "전략": key, "전략명": name, "종목코드": r["종목코드"], "종목명": r["종목명"],
                         "시장": r["시장"], "신호종가": close, "진입참고": float(entry), "손절": float(stop),
-                        "목표": float(tgt), "진입방식": "대기" if close > entry * 1.03 else "다음날시가",
+                        "목표": float(tgt), "패턴손절": nz(r.get("패턴손절")), "진입방식": "대기" if close > entry * 1.03 else "다음날시가",
                         "손익비": nz(r.get("손익비_진입참고")), "고수조건": nz(r.get("고수조건")) or "",
                         "총점": nz(r.get("총점")), "상태": "대기"})
     try:
@@ -93,7 +98,7 @@ def register(picks: pd.DataFrame, day: str) -> pd.DataFrame:
         rg = regs.get(r["시장"])
         r["국면"] = rg
         r["구분"] = "매수 후보" if r["전략"] in RG.BUY_PATTERNS else "관찰"
-        r["청산방식"] = "스윙A"                                   # 운영 청산 = 단기 스윙 A (이전 등록분은 기록된 방식 그대로 채점)
+        r["청산방식"] = "윗꼬리" if r["전략"] == "wick" else "스윙A"                                   # 운영 청산 = 단기 스윙 A (이전 등록분은 기록된 방식 그대로 채점)
     log(f"  {day} 신규 등록 {len(new)}건")
     return pd.concat([picks, pd.DataFrame(new)], ignore_index=True) if new else picks
 
@@ -143,6 +148,91 @@ def _score_swing(r: dict, h: pd.DataFrame, ib, k0: int, px: float) -> dict:
     return r
 
 
+def _index_ret(r: dict, h, ib, k0: int, k1: int) -> None:
+    if ib is None or not len(ib):
+        return
+    try:
+        a = float(ib["시가"].iloc[ib.index.searchsorted(h.index[k0])])
+        b = float(ib["종가"].iloc[min(ib.index.searchsorted(h.index[k1]), len(ib) - 1)])
+        r["지수수익률"] = round(b / a - 1, 4)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _score_wick(r: dict, h: pd.DataFrame, ib, k0: int, px: float) -> dict:
+    """early_lab.py 'wick' 과 같은 청산"""
+    import patterns as PT
+    prev = float(h["종가"].iloc[k0 - 1]) if k0 else px
+    stop, t1 = max(float(r.get("패턴손절") or r["손절"]), px * 0.92), float(r["목표"])
+    if px >= prev * 1.29 or not stop < px < t1:
+        r.update(상태="미체결", 체결일=None, 체결가=None, 청산사유="시가가 상한가이거나 손절·목표 밖")
+        return r
+    x, k, why = PT.half_exit(*(h[q].to_numpy(float) for q in ("시가", "고가", "저가", "종가", "거래량")), k0, px, stop, t1, 2 * t1 - px)
+    r.update(손절=round(stop, 2), 최근가=round(float(h["종가"].iloc[k]), 2), 최근일=h.index[k].strftime("%Y%m%d"),
+             수익률=round(x / px - 1, 4), R=round((x - px) / (px - stop), 2))
+    if why:
+        r.update(상태="종료", 청산일=h.index[k].strftime("%Y%m%d"), 청산가=round(x, 2), 청산사유=why)
+    _index_ret(r, h, ib, k0, k)
+    return r
+
+
+def review_one(r: dict, h: pd.DataFrame) -> dict:
+    """끝난 매매의 복기. 위에서부터 처음 맞는 이유 하나만 붙인다 (기준은 고정)"""
+    a, b = h.index.searchsorted(pd.Timestamp(str(r["체결일"]))), h.index.searchsorted(pd.Timestamp(str(r["청산일"])))
+    px, ret, ix = float(r["체결가"]), float(r["수익률"]), nz(r.get("지수수익률"))
+    seg, after = h.iloc[a:b + 1], h.iloc[b + 1:b + 11]
+    up, dn = float(seg["고가"].max()) / px - 1, float(seg["저가"].min()) / px - 1
+    if ret > 0:
+        why = "수익"
+    elif px > float(r["신호종가"]) * 1.03:
+        why = "갭 추격(신호 종가보다 3% 넘게 비싸게 체결)"
+    elif ix is not None and ix <= -0.03:
+        why = "시장 하락(보유 중 지수 -3% 이하)"
+    elif up >= 0.05:
+        why = "수익 반납(+5% 넘게 올랐다가 손실)"
+    elif str(r["청산사유"]).startswith("손절") and len(after) and float(after["고가"].max()) >= px * 1.05:
+        why = "손절 뒤 반등(10일 안에 체결가 +5%)"
+    elif up < 0.02:
+        why = "진입 직후 하락(한 번도 +2%를 못 감)"
+    else:
+        why = "힘 부족(조금 오르다 밀림)"
+    r.update(최대상승=round(up, 4), 최대하락=round(dn, 4), 복기=why, 복기확정=bool(len(after) >= 10))
+    return r
+
+
+def review(picks: pd.DataFrame, md: S.MarketData, today: str) -> pd.DataFrame:
+    for c in ("최대상승", "최대하락", "복기", "복기확정"):
+        if c not in picks:
+            picks[c] = None
+    picks = picks.astype({"복기": object, "복기확정": object})
+    todo = picks[(picks["상태"] == "종료") & ~picks["복기확정"].astype(str).eq("True")]
+    for t, g in todo.groupby("종목코드"):
+        try:
+            st = (datetime.strptime(min(g["신호일"].astype(str)), "%Y%m%d") - timedelta(days=5)).strftime("%Y%m%d")
+            h = S.sanitize(md.history(st, today, t))
+            for i, row in g.iterrows():
+                r = review_one(row.to_dict(), h)
+                for k in ("최대상승", "최대하락", "복기", "복기확정"):
+                    picks.loc[i, k] = r[k]
+        except Exception as e:  # noqa: BLE001
+            log(f"  복기 실패 {t}: {type(e).__name__}")
+    return picks
+
+
+def review_summary(picks: pd.DataFrame) -> dict:
+    d = picks[(picks["상태"] == "종료") & picks["복기"].notna()] if "복기" in picks else picks.iloc[:0]
+    out = {"기준": f"전략마다 {REVIEW_MIN}건이 끝나기 전에는 규칙을 바꾸지 않고, 넘으면 7년 데이터로 확인한 뒤에만 바꿉니다.", "전략별": {}}
+    for key, name, _ in STRATS:
+        g = d[d["전략"] == key]
+        if not len(g):
+            continue
+        bad = g[g["복기"] != "수익"]
+        out["전략별"][key] = {"이름": name, "종료": int(len(g)), "손실": int(len(bad)), "검토가능": bool(len(g) >= REVIEW_MIN),
+                           "이유": [{"이유": w, "건수": int(len(x)), "평균수익률": round(float(pd.to_numeric(x["수익률"]).mean()), 4)}
+                                  for w, x in sorted(bad.groupby("복기"), key=lambda z: -len(z[1]))]}
+    return out
+
+
 def score_one(r: dict, h: pd.DataFrame, ib: pd.DataFrame | None) -> dict:
     sig = pd.Timestamp(r["신호일"])
     p = h.index.searchsorted(sig, side="right")
@@ -168,6 +258,8 @@ def score_one(r: dict, h: pd.DataFrame, ib: pd.DataFrame | None) -> dict:
         fill = (p, float(h["시가"].iloc[p]))
     k0, px = fill
     r.update(체결일=h.index[k0].strftime("%Y%m%d"), 체결가=round(px, 2), 상태="보유")
+    if r.get("청산방식") == "윗꼬리":
+        return _score_wick(r, h, ib, k0, px)
     if r.get("청산방식") == "스윙A":
         return _score_swing(r, h, ib, k0, px)
     trail = r.get("청산방식") == "추적"                         # 상승장: 샹들리에 추적 손절, 고정 목표 없음, 최대 40일
@@ -267,6 +359,7 @@ def summarize(picks: pd.DataFrame) -> dict:
             b["실전판정"] = ("표본 부족" if b["종료"] < 30 else
                          "통과" if (b["지수대비"] or 0) > 0 and (b["평균R"] or 0) > 0 else "미통과")
             out["전략별"][key] = b
+    out["복기"] = review_summary(picks)
     tags = picks["고수조건"].fillna("").astype(str)
     for tag in sorted({t for s in tags for t in s.split(",") if t}):
         out["고수조건별"][tag] = block(picks[tags.str.split(",").apply(lambda z: tag in z)])
@@ -289,10 +382,12 @@ def main():
     md = S.MarketData(S.Config().request_sleep)
     today = datetime.now().strftime("%Y%m%d")
     picks = grade(picks, md, today)
+    picks = review(picks, md, today)
     picks[[c for c in COLS if c in picks]].to_csv(TRK / "picks.csv", index=False, encoding="utf-8-sig")
     summ = summarize(picks)
     (TRK / "summary.json").write_text(json.dumps(summ, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
     e = summ["전체"]
+    log("[복기] " + " · ".join(f"{v['이름']} 종료 {v['종료']} 손실 {v['손실']}" for v in summ["복기"]["전략별"].values()))
     log(f"[추적] 등록 {e['등록']} · 체결 {e['체결']} · 종료 {e['종료']} · 보유 {e['보유중']}")
 
 

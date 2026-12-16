@@ -42,26 +42,11 @@ def log(*a):
 
 def trade(o, h, l, c, v, k0, e, s, t1, t2):
     """k0일에 e로 체결. 같은 날 손절·목표가 모두 닿으면 손절. 반환: (순수익률, R, 보유일, 청산) / 데이터가 끝나면 None"""
-    stop, half, got = s, False, 0.0
-    for k in range(k0, k0 + HOLD):
-        if k >= len(c):
-            return None
-        if v[k] <= 0 or not np.isfinite(o[k]):
-            continue
-        first = k == k0
-        if l[k] <= stop:
-            x = stop if first else min(o[k], stop)
-            return _out(e, s, half, got, x, k - k0 + 1, "본전" if half else "손절")
-        if not half and h[k] >= t1:
-            half, got, stop = True, t1 if first else max(o[k], t1), e
-        if half and h[k] >= t2:
-            return _out(e, s, half, got, max(t2, o[k]) if not first else t2, k - k0 + 1, "2차 목표")
-    return _out(e, s, half, got, c[min(k0 + HOLD, len(c)) - 1], HOLD, "기간만료")
-
-
-def _out(e, s, half, got, x, n, why):
-    r = ((got + x) / 2 if half else x) / e - 1 - COST
-    return r, r * e / (e - s), n, why
+    x, k, why = P.half_exit(o, h, l, c, v, k0, e, s, t1, t2, HOLD)
+    if why is None:
+        return None
+    r = x / e - 1 - COST
+    return r, r * e / (e - s), HOLD if why == "기간만료" else k - k0 + 1, {"본전 손절": "본전", "목표(2차)": "2차 목표"}.get(why, why)
 
 
 def buyable(o, h, l, c, v, k):

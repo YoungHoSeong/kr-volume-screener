@@ -220,6 +220,64 @@ def forming_bottom(h: pd.DataFrame) -> dict | None:
             "진입방식": "완성 직전", "진입근거": f"두 번째 바닥을 지키는 중 — 넥라인({neck:,.0f}원) 돌파 전", "진입상태": "지금 구간"}
 
 
+def wick_pullback(h: pd.DataFrame) -> dict | None:
+    """바닥 윗꼬리 후 눌림 (사용자 기법, early_lab.py 의 'wick' 과 같은 정의 — tests/test_wick.py 가 두 결과가 같은지 확인)
+    윗꼬리 날: 꼬리 ≥ 하루 폭 50%, 장중 +5%↑, 거래량 50일 평균 2배↑, 52주 저점 +30% 이내이면서 220일 고점 −30% 이하
+    눌림: 그 뒤 3~40일, 윗꼬리 저가를 3% 넘게 안 깸, 5일 평균 거래량 ≤ 윗꼬리 날의 50%, 윗꼬리 고가에서 5% 이상 아래, 5일선 위, 손익비 1.5↑
+    '신호첫날'이 True 인 날만 실전 추적에 등록한다 (검증도 윗꼬리 하나에 한 번만 샀다). 수급 조건은 스크리너에서 따로 본다."""
+    g = h.tail(460)
+    o, hi, lo, c, v = (g[k].astype(float) for k in ("시가", "고가", "저가", "종가", "거래량"))
+    n = len(g)
+    if n < 130:
+        return None
+    wick = ((hi - np.maximum(o, c)) / (hi - lo).replace(0, np.nan) >= 0.5) & (hi / c.shift(1) - 1 >= 0.05) & \
+           (v >= v.rolling(50, min_periods=40).mean() * 2)
+    ds = np.nonzero(wick.to_numpy())[0]
+    if not len(ds) or not 3 <= n - 1 - ds[-1] <= 40:                # 가장 최근 윗꼬리만 본다
+        return None
+    d, t = int(ds[-1]), n - 1
+    H, L_, C, V = hi.to_numpy(), lo.to_numpy(), c.to_numpy(), v.to_numpy()
+    if L_[d] > L_[max(0, d - 249):d + 1].min() * 1.30 or C[d] > H[max(0, d - 219):d + 1].max() * 0.70:
+        return None
+    if L_[d + 3:].min() < L_[d] * 0.97:
+        return None
+    ma5, v5 = c.rolling(5).mean().to_numpy(), v.rolling(5).mean().to_numpy()
+
+    def hit(k):
+        s = max(L_[d] * 0.98, C[k] * 0.92)
+        return v5[k] <= 0.5 * V[d] and C[k] <= H[d] * 0.95 and C[k] > ma5[k] and s < C[k] and (H[d] - C[k]) / (C[k] - s) >= 1.5
+
+    if not hit(t):
+        return None
+    close, stop, top = C[t], max(L_[d] * 0.98, C[t] * 0.92), H[d]
+    rr = round(float((top - close) / (close - stop)), 2)
+    return {"패턴": "바닥 윗꼬리 후 눌림", "윗꼬리일": g.index[d].strftime("%Y%m%d"), "윗꼬리고가": round(top), "윗꼬리저가": round(L_[d]),
+            "윗꼬리경과일": t - d, "윗꼬리거래량비": round(float(v5[t] / V[d]), 3), "신호첫날": not any(hit(k) for k in range(d + 3, t)),
+            "패턴손절": round(float(L_[d] * 0.98), 2), "진입참고": round(close), "무효화": round(stop), "1차저항": round(top),
+            "2차저항": round(2 * top - close), "손익비_진입참고": rr, "손익비_현재가": rr, "손익비_판정": "양호" if rr >= 2 else "보통",
+            "손익비_통과": rr >= 1.5, "손절근거": "윗꼬리 날 저가 -2% (최대 -8%)", "목표근거": "윗꼬리 날 고가", "진입방식": "윗꼬리 후 눌림",
+            "진입근거": f"윗꼬리 저가({L_[d]:,.0f}원)를 지키며 거래량이 줄어든 자리", "진입상태": "지금 구간"}
+
+
+def half_exit(o, h, l, c, v, k0, e, s, t1, t2, hold=40):
+    """1차 목표에서 절반 익절 → 손절을 본전으로 → 나머지는 2차 목표 또는 hold 거래일째 종가. 같은 날 손절·목표가 모두 닿으면 손절.
+    반환: (평균 청산가, 마지막 위치, 사유 또는 None(아직 보유))"""
+    stop, half, got, last = s, False, 0.0, k0
+    for k in range(k0, min(k0 + hold, len(c))):
+        if v[k] <= 0 or not np.isfinite(o[k]):
+            continue
+        first, last = k == k0, k
+        if l[k] <= stop:
+            x = stop if first else min(o[k], stop)
+            return ((got + x) / 2 if half else x), k, "본전 손절" if half else "손절"
+        if not half and h[k] >= t1:
+            half, got, stop = True, t1 if first else max(o[k], t1), e
+        if half and h[k] >= t2:
+            return (got + (t2 if first else max(t2, o[k]))) / 2, k, "목표(2차)"
+    x = c[min(k0 + hold, len(c)) - 1]
+    return ((got + x) / 2 if half else x), (min(k0 + hold, len(c)) - 1), "기간만료" if k0 + hold <= len(c) else None
+
+
 def chase_reason(c: pd.Series, entry: float | None = None) -> str | None:
     """추격 구간이면 이유를 돌려준다 (바닥 패턴 목록 제외용). c = 종가 시계열(마지막 값 = 기준일)"""
     c = c.astype(float)
