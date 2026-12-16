@@ -37,4 +37,13 @@ SL.load = lambda a, b: W; SL._down_days = lambda i: None
 sys.argv = ["x", "--start", ds[0], "--end", ds[-1], "--out", "/tmp/early_out"]; E.main()
 import json; R = json.load(open("/tmp/early_out/early.json"))["방식"]
 assert R["early"]["성적"]["거래수"] == m and R["early"]["성적"]["기대값"] > 0, R["early"]
+assert "wick" in R and "early_w1_sNone" in R
+# 윗꼬리 눌림: 긴 하락 뒤 바닥 윗꼬리 → 거래량 줄며 저가 지킴 → 고가 회복
+q = np.r_[L(230, 100, 280), np.full(4, 100.), 102, 101.5, 101, 100.5, 101.5, L(102, 135, 60)]; n2 = len(q); i2 = pd.bdate_range("2024-01-01", periods=n2).strftime("%Y%m%d")
+op = np.r_[q[0], q[:-1]]; hi_ = np.maximum(q, op) * 1.002; lo_ = np.minimum(q, op) * .998; vo = np.full(n2, 1e6); hi_[284] = 112; vo[284] = 6e6
+W = {k: pd.DataFrame({z: x * (1 if k == "거래량" else 100) for z in cols}, index=i2) for k, x in (("시가", op), ("고가", hi_), ("저가", lo_), ("종가", q), ("거래량", vo))}
+W["거래대금"] = W["종가"] * W["거래량"]; W["시가총액"] = W["종가"] * 1e7; W["수급_외국인"] = W["종가"] * 0 + 1
+sys.argv = ["x", "--start", i2[0], "--end", i2[-1], "--out", "/tmp/early_out2"]; E.main()
+R = json.load(open("/tmp/early_out2/early.json"))["방식"]
+assert R["wick"]["성적"]["거래수"] == m and R["wick"]["성적"]["기대값"] > 0 and R["wick_wNone_s1"]["성적"]["거래수"] == m, R["wick"]
 print("ok early")
