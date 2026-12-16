@@ -29,7 +29,7 @@ OUT, RES = Path("out"), Path("results")
 TRK = RES / "tracking"
 WAIT_DAYS, HOLD_DAYS, DEDUP_DAYS = 10, 20, 10
 RUNAWAY = 1.20   # 대기 중 종가가 진입가의 이 배수를 넘으면 신호 무효
-STRATS = [("bottom", "바닥 패턴 완성", "candidates_bottom.csv"), ("pullback", "눌림목", "candidates_pullback.csv"), ("surge", "거래량 급증", "candidates.csv"),
+STRATS = [("forming", "쌍바닥 완성 직전", "candidates_forming.csv"), ("bottom", "바닥 패턴 완성", "candidates_bottom.csv"), ("pullback", "눌림목", "candidates_pullback.csv"), ("surge", "거래량 급증", "candidates.csv"),
           ("quiet", "조용한 매집", "candidates_quiet.csv"), ("dryup", "거래량 고갈 후 첫 증가", "candidates_dryup.csv"),
           ("reversal", "추세 전환", "candidates_reversal.csv"), ("shot", "슈팅 후 첫 눌림", "candidates_shot.csv")]
 COLS = ["신호일", "전략", "전략명", "구분", "국면", "청산방식", "종목코드", "종목명", "시장", "신호종가", "진입참고", "손절", "목표", "진입방식",

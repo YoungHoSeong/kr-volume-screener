@@ -154,4 +154,16 @@ sm = rd("sector_members.csv")
 print(sm[["업종키", "종목명", "관심점수", "후보전략"]].to_string())
 assert set(sm["업종키"]) <= {"음식료품|KOSPI", "전기전자|KOSPI", "제약|KOSDAQ", "코스닥|KOSDAQ"} and len(sm) > 0
 assert sm.groupby("업종키").size().max() <= 8
+# 이미 급등한 종목(2연속 상한가)은 관찰 목록 어디에도 남지 않고, 쌍바닥 완성 직전 종목은 새 목록에 잡힌다
+assert (out / "candidates_forming.csv").exists()   # 다른 테스트가 쓰는 /tmp/scr_out 은 그대로 둔다
+_h = H["000100"].copy(); _c = _h["종가"].values.astype(float); _c[-3:] = _c[-4] * np.array([1.299, 1.299 ** 2, 1.299 ** 2 * 1.05])
+_h["종가"] = _c; _h["시가"] = _c * .99; _h["고가"] = _c * 1.004; _h["저가"] = _c * .98; H["000100"] = _h
+L_ = np.linspace; _s = np.r_[L_(230, 100, len(_h) - 43), L_(100, 122, 20)[1:], L_(122, 101, 20)[1:], L_(101, 106, 6)[1:]][-len(_h):] * 100
+_s = np.r_[np.full(len(_h) - len(_s), _s[0]), _s]; _v = np.full(len(_h), 1e6); _v[-48:-38] = 3e6; _o = np.r_[_s[0], _s[:-1]]
+H["000090"] = pd.DataFrame({"시가": _o, "고가": np.maximum(_s, _o) * 1.003, "저가": np.minimum(_s, _o) * .997, "종가": _s, "거래량": _v}, index=_h.index)
+out = Path("/tmp/scr_out2"); shutil.rmtree(out, ignore_errors=True); S.run(D, out, S.Config(), Mock(), None)
+for _f in ("candidates.csv", "candidates_quiet.csv", "candidates_reversal.csv", "candidates_shot.csv", "candidates_shotwatch.csv", "candidates_bottom.csv", "candidates_forming.csv"):
+    _d = rd(_f); assert _d.empty or "000100" not in set(_d["종목코드"]), _f
+_f = rd("candidates_forming.csv"); assert "000090" in set(_f["종목코드"]), "forming"
+_r = _f.set_index("종목코드").loc["000090"]; assert _r["무효화"] < _r["진입참고"] < _r["1차저항"]
 print("OK")

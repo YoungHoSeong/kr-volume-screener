@@ -527,6 +527,7 @@ const STRATS = [
     bars: [["슈팅 강도", "점수_슈팅", 25], ["거래량 폭발", "점수_거래량폭발", 15], ["조정폭", "점수_조정폭", 20], ["거래량 감소", "점수_거래량감소", 20], ["수급", "점수_수급", 20]] },
   { key: "shotwatch", name: "바닥 슈팅 감지", watch: true, desc: "바닥권(52주 최고가보다 30% 이상 하락, 120일선 아래, 120일 저점 15% 이내)에서 최근 15일 안에 평소의 5배 넘는 거래량·거래대금으로 +10% 이상 장대양봉이 나온 종목. 관찰 목록이며 매수 신호가 아닙니다. 조정 조건을 채우면 '슈팅 후 눌림'으로 넘어갑니다.", bars: [] },
   { key: "bottom", name: "바닥 패턴 완성", desc: "쌍바닥·역헤드앤숄더의 넥라인을 거래량 실어 돌파했거나, 바닥 슈팅 뒤 장대양봉 중심값을 지키며 좁은 박스로 바닥을 다진 종목. 검증 전까지는 관찰 목록입니다.", bars: [] },
+  { key: "forming", name: "쌍바닥 완성 직전", desc: "첫 바닥 근처까지 다시 내려왔다가 거래량이 줄며 두 번째 저점을 지키고 있고, 아직 넥라인을 넘지 않은 종목. 검증 전까지는 관찰 목록입니다.", bars: [] },
   { key: "sectors", name: "업종 추세", desc: "업종 지수의 추세 상태. 하락→전환 시도와 상승 추세 눌림 업종을 먼저 보여줍니다.", sector: true },
   { key: "backtest", name: "검증", desc: "과거 1년 동안 각 전략 신호를 다음 날 시가에 샀다고 가정한 성과입니다. 수수료·세금·슬리피지는 빠져 있습니다.", backtest: true },
 ];
@@ -730,7 +731,7 @@ function stat(box, label, v) {
 // 전략별 후보를 종목 단위로 합쳐 매수 후보 / 관찰로 나눈다
 function merged(day) {
   const by = new Map();
-  for (const st of STRATS.filter((x) => isStrat(x) || x.watch || x.key === "bottom")) {
+  for (const st of STRATS.filter((x) => isStrat(x) || x.watch || x.key === "bottom" || x.key === "forming")) {
     for (const c of (dayStrat(day, st.key).candidates || [])) {
       const t = c["종목코드"];
       if (!by.has(t)) by.set(t, []);
@@ -748,7 +749,7 @@ function merged(day) {
   }
   const verN = (it) => { const v = verifiedConds(it.primary.key); return String(it.primary.c["고수조건"] || "").split(",").filter((x) => v.includes(x)).length; };
   buy.sort((a, b) => verN(b) - verN(a) || (b.primary.c["손익비_진입참고"] ?? 0) - (a.primary.c["손익비_진입참고"] ?? 0));
-  const wr = (it) => (it.ents.some((e) => e.key === "bottom") ? 0 : it.ents.some((e) => e.key === "shotwatch" || e.key === "shot") ? 1 : 2);
+  const wr = (it) => (it.ents.some((e) => e.key === "forming") ? -1 : it.ents.some((e) => e.key === "bottom") ? 0 : it.ents.some((e) => e.key === "shotwatch" || e.key === "shot") ? 1 : 2);
   watch.sort((a, b) => wr(a) - wr(b) || (rrOk(b.primary.c) - rrOk(a.primary.c)) || ((b.primary.c["총점"] ?? 0) - (a.primary.c["총점"] ?? 0)));
   return { buy, watch };
 }
@@ -1325,9 +1326,9 @@ function mergedCard(it, day) {
   if (!isBuy) cd.querySelector(".plan")?.remove();          // 관찰 종목에는 매수 수량을 제안하지 않는다
   const tier = cd.querySelector(".tier");
   if (tier) {
-    const bottom = it.ents.some((e) => e.key === "bottom");
-    tier.className = `tier ${isBuy ? "t1" : bottom ? "t2" : "t3"}`;
-    tier.textContent = isBuy ? "매수 후보" : bottom ? "바닥 패턴 완성 · 관찰" : rrOk(it.primary.c) ? "관찰" : "관찰 · 손익비 미달";
+    const bottom = it.ents.some((e) => e.key === "bottom"), forming = it.ents.some((e) => e.key === "forming");
+    tier.className = `tier ${isBuy ? "t1" : bottom || forming ? "t2" : "t3"}`;
+    tier.textContent = isBuy ? "매수 후보" : forming ? "완성 직전 · 관찰" : bottom ? "바닥 패턴 완성 · 관찰" : rrOk(it.primary.c) ? "관찰" : "관찰 · 손익비 미달";
   }
   const pats = el("div", "xtags");
   for (const e of it.ents) {
@@ -1669,10 +1670,11 @@ function render() {
       // 관찰은 왜 관찰인지에 따라 묶어서 보여 준다 (바닥 패턴만 위에 몰리지 않게)
       const G = [
         ["rr", "검증 패턴 · 손익비 미달", "눌림목·고갈 후 첫 증가지만 지금 자리에서는 손익비 1.5 미만. 가격이 진입 자리로 오면 매수 후보로 올라옵니다."],
-        ["bottom", "바닥 패턴", "쌍바닥·역헤드앤숄더·슈팅 후 바닥 다짐. 규칙만으로는 수익이 안 나서 차트를 직접 보고 고르는 관찰 목록입니다."],
+        ["forming", "바닥 완성 직전", "두 번째 바닥을 지키는 중이고 넥라인은 아직 안 넘은 쌍바닥. 7년 검증 미통과: 100번 중 26번만 수익, 한 번에 평균 -1%였습니다. 규칙대로 사지 말고 차트를 볼 종목으로만 쓰세요."],
+        ["bottom", "바닥 패턴 · 넥라인 근처", "최근 10일 안에 넥라인을 넘었고 지금 가격이 넥라인 +3% 이내인 종목과, 슈팅 후 박스로 바닥을 다진 종목. 이미 오른 종목은 뺍니다. 7년 검증에서 평균 수익은 거의 0%였습니다."],
         ["shot", "바닥 슈팅 · 슈팅 후 눌림", "바닥권 장대양봉 이후 흐름을 지켜보는 종목. 바닥을 다지면 바닥 패턴으로 넘어갑니다."],
         ["etc", "기타 관찰 패턴", "거래량 급증·조용한 매집·추세 전환. 백테스트에서 효과가 불분명했던 패턴입니다."]];
-      const gOf = (it) => it.ents.some((e) => e.key === "bottom") ? "bottom"
+      const gOf = (it) => it.ents.some((e) => e.key === "forming") ? "forming" : it.ents.some((e) => e.key === "bottom") ? "bottom"
         : it.ents.some((e) => e.key === "shot" || e.key === "shotwatch") ? "shot"
         : it.ents.some((e) => BUY().includes(e.key)) ? "rr" : "etc";
       const by = Object.fromEntries(G.map(([k]) => [k, []]));
@@ -1680,7 +1682,7 @@ function render() {
       l.append(el("div", "rr", G.map(([k, nm]) => `${nm} ${by[k].length}`).join(" · ")));
       for (const [k, nm, ds] of G) {
         if (!by[k].length) continue;
-        const d = el("details", "wgrp"); d.open = k === "rr" || k === "bottom";
+        const d = el("details", "wgrp"); d.open = k === "rr" || k === "bottom" || k === "forming";
         const sm = el("summary"); sm.append(el("b", null, nm)); sm.append(el("span", "n", String(by[k].length))); d.append(sm);
         d.append(el("div", "rr wg-desc", ds));
         const SHOW = 5;

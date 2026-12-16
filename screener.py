@@ -1006,11 +1006,18 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
             if s["거래대금"] >= 1_000_000_000:                  # 바닥 패턴(쌍바닥·역헤드앤숄더·슈팅 후 바닥 다짐)
                 try:
                     import patterns as PT
-                    bp = PT.bottom_patterns(h, cfg, within=10)   # 최근 10일 안 돌파 → 넥라인 되돌림 대기
+                    bp = PT.bottom_patterns(h, cfg, within=10)   # 최근 10일 안 돌파 + 지금 넥라인 +3% 이내(아래 필터)
+                    # 7년 검증(early_lab): 돌파 당일 매수 −0.8% < 되돌림 대기 +0.04% → 당일로 좁히지 않는다
                 except Exception:  # noqa: BLE001
                     bp = {}
                 if bp:
                     row["_bottom"] = bp
+                try:
+                    fm = PT.forming_bottom(h)                    # 쌍바닥 완성 직전 (넥라인 돌파 전)
+                except Exception:  # noqa: BLE001
+                    fm = None
+                if fm:
+                    row["_forming"] = fm
         try:
             row.update(G.horizons(h["종가"]))                    # 종목 단기·중기·장기 추세
         except Exception:  # noqa: BLE001
@@ -1220,6 +1227,35 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     watch.sort(key=lambda x: (order.get(x["감지상태"], 9), -(x.get("슈팅거래대금배수") or 0)))
     print(f"  바닥 슈팅 감지 {len(watch)}종목", file=sys.stderr)
     import patterns as PT
+
+    def not_chased(lst, name):
+        """이미 급등해 들어갈 자리가 지난 종목을 관찰 목록에서 뺀다 (검증된 매수 패턴 눌림목·고갈은 그대로)"""
+        keep, drop = [], {}
+        for r in lst:
+            why = PT.chase_reason(sanitize(hists[r["종목코드"]])["종가"], r.get("진입참고"))
+            if why:
+                drop[why] = drop.get(why, 0) + 1
+            else:
+                keep.append(r)
+        if drop:
+            print(f"  이미 오름 제외 [{name}] " + ", ".join(f"{k} {v}" for k, v in drop.items()), file=sys.stderr)
+        return keep
+
+    res_a, res_b, res_d = not_chased(res_a, "급증"), not_chased(res_b, "매집"), not_chased(res_d, "전환")
+    res_f, watch = not_chased(res_f, "슈팅 눌림"), not_chased(watch, "슈팅 감지")
+    res_h = []                                                     # 쌍바닥 완성 직전
+    for t, r0 in rows.items():
+        fm = r0.get("_forming")
+        if not fm or PT.chase_reason(sanitize(hists[t])["종가"]):
+            continue
+        r = {k: v for k, v in r0.items() if not k.startswith("_")}
+        r.update(fm)
+        r["총점"] = int(min(100, 40 + 15 * min(fm["손익비_진입참고"], 3) + 75 * min(fm["패턴높이"], 0.2)))
+        r["제안등급"] = "완성 직전"
+        res_h.append(r)
+    res_h.sort(key=lambda x: (-x["총점"], -(x.get("RS") or 0)))
+    print(f"  쌍바닥 완성 직전 {len(res_h)}종목 → 표시 {min(len(res_h), BOTTOM_MAX)}", file=sys.stderr)
+    res_h = res_h[:BOTTOM_MAX]
     res_g, g_drop, g_kind = [], {}, {}
     for t, r0 in rows.items():
         bp = r0.get("_bottom")
@@ -1238,8 +1274,8 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
                 why = "상대강도 50 미만 (시장보다 약함)"
             elif not (hc.iloc[-1] > ma20.iloc[-1] and ma20.iloc[-1] >= ma20.iloc[-6]):
                 why = "20일선 아래거나 20일선이 아직 하락"
-            elif neck and hc.iloc[-1] > neck * 1.10:
-                why = "넥라인보다 10% 넘게 올라 추격 구간"
+            elif neck and hc.iloc[-1] > neck * 1.03:
+                why = "넥라인보다 3% 넘게 올라 추격 구간"
         except Exception:  # noqa: BLE001
             why = None
         if why:
@@ -1311,7 +1347,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
     # 차트용 일봉 (후보·관찰 카드에 그릴 종목만)
     try:
         import charts as CH
-        codes = {r.get("종목코드") for lst in (res_a, res_b, res_c, res_d, res_e, res_f, res_g, watch) for r in (lst or [])}
+        codes = {r.get("종목코드") for lst in (res_a, res_b, res_c, res_d, res_e, res_f, res_g, res_h, watch) for r in (lst or [])}
         ch = {}
         for t in sorted(c for c in codes if c and c in hists):
             sr = CH.series(sanitize(hists[t]))
@@ -1324,7 +1360,7 @@ def run(d: str, out_dir: Path, cfg: Config, md: MarketData, dart: Dart | None) -
         print(f"  차트 데이터 실패: {type(e).__name__}", file=sys.stderr)
     _write(out_dir, d, cfg, res_a, excluded, calendar_flags(base),
            {"quiet": (res_b, rej_b), "dryup": (res_c, rej_c), "reversal": (res_d, rej_d), "pullback": (res_e, rej_e),
-            "shot": (res_f, rej_f), "bottom": (res_g, {})},
+            "shot": (res_f, rej_f), "bottom": (res_g, {}), "forming": (res_h, {})},
            sectors, regimes)
     print(f"[완료] {out_dir}", file=sys.stderr)
 
@@ -1344,6 +1380,8 @@ STRATEGIES = {
              "파일": "candidates_shot.csv"},
     "bottom": {"이름": "바닥 패턴 완성", "설명": "쌍바닥·역헤드앤숄더의 넥라인을 거래량 실어 돌파했거나, 바닥 슈팅 뒤 10일 이상 중심값을 지키며 좁은 박스로 바닥을 다진 종목",
                "파일": "candidates_bottom.csv"},
+    "forming": {"이름": "쌍바닥 완성 직전", "설명": "첫 바닥 근처까지 다시 내려왔다가 거래량이 줄며 두 번째 저점을 지키고 있고, 아직 넥라인을 넘지 않은 종목",
+                "파일": "candidates_forming.csv"},
 }
 
 
