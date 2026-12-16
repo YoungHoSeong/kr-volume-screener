@@ -1,0 +1,22 @@
+name: review-report
+# 실전 추적 복기를 전략별로 집계만 해서 로그에 출력 (종목명·가격 없음, 저장·배포 안 함)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Restore encrypted results
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: python vault.py unpack results.enc results
+      - run: python review_report.py
