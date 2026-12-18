@@ -180,7 +180,7 @@ class _SigCheckpoint:
     """백테스트 신호 체크포인트 (cache/btsig/<규칙 지문>.enc, data-cache 브랜치에 암호화 보관).
     규칙 지문 = 신호를 만드는 코드 파일들의 해시. 코드가 바뀌면 새 지문이라 옛 신호를 쓰지 않는다."""
 
-    LEGACY: dict = {"90f15440648b": "3decbce29654", "25cb992837a6": "3decbce29654", "746a7a51be74": "3decbce29654"}   # 새 지문 → 같은 신호 코드의 옛 지문 (지문 계산 방식 변경 전 체크포인트 재사용)
+    LEGACY: dict = {"90f15440648b": "3decbce29654", "25cb992837a6": "3decbce29654", "746a7a51be74": "3decbce29654", "16750f744dfe": "3decbce29654"}   # 새 지문 → 같은 신호 코드의 옛 지문 (지문 계산 방식 변경 전 체크포인트 재사용)
     FILES = ("backtest.py", "screener.py", "expert_rules.py", "patterns.py", "levels.py", "groups.py", "fundamentals.py")
 
     def __init__(self):
@@ -584,7 +584,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                   us_prio: bool = False, entry_close: bool = False, candle: str | None = None,
                   turn_try: bool = False, us_crash: bool = False, no_oversold: bool = False,
                   sup_stop: bool = False, fin: str | None = None,
-                  trail_ma: int = 10, profit_ma: int | None = None, trail_up: int | None = None, day3: bool = False,
+                  trail_ma: int = 10, profit_ma: int | None = None, trail_up: int | None = None, day3: bool = False, stop_mode: str = "full",
                   capital: float = 10_000_000, slot: float = 0.10, max_pos: int = 10,
                   wait: int = 10, hold: int = 20) -> tuple[dict, pd.DataFrame]:
     """매일 '손익비 통과' 종목을 우리 규칙대로 사고팔았을 때의 계좌 시뮬레이션.
@@ -711,8 +711,8 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                         continue
                     stop0, hz = float(st_), {"T1": float(t1_), "T2": float(t2_), "ma": 20 if short == "M" else 60,
                                              "한도": 60 if short == "M" else 250, "깊이": 0 if short == "M" else 1}
-                elif short and atr0:
-                    stop0 = max(stop0, fill - atr0)
+                elif short and atr0 and stop_mode != "plan":
+                    stop0 = max(stop0, fill - (2 * atr0 if stop_mode == "atr2" else atr0))
                     if sup_stop:                                  # 돌파한 옛 고점·매물대 지지 바로 아래 (전날까지 데이터)
                         sp_, _ = L.support_stop(h0.iloc[:k0], fill, atr0, 0)
                         if sp_ and sp_ < fill:
@@ -816,7 +816,7 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                             cash += qh * sp * (1 - COST_ROUNDTRIP); p["회수"] += qh * sp * (1 - COST_ROUNDTRIP); p["수량"] -= qh
                         p["절반매도"] = True
                         p["손절"] = max(p["손절"], p["매수가"])
-                    if first and not p.get("갭체크"):            # 체결일 저가로 손절 한 번 더 좁힘
+                    if first and not p.get("갭체크") and stop_mode == "full":   # 체결일 저가로 손절 한 번 더 좁힘
                         p["손절"] = max(p["손절"], lo * 0.995) if lo * 0.995 < p["매수가"] else p["손절"]
                     p["보유일"] += 1
                     h = hist[t]; k = h.index.get_loc(pd.Timestamp(d))
@@ -1447,6 +1447,9 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, sta
                 ("18-C 18-A + 수익 중 5일선 이탈이면 바로 정리", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "profit_ma": 5}),
                 ("18-D 18-A + 둘 다(5일선)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_ma": 5, "profit_ma": 5}),
                 ("18-F 18-A + 상승장에서만 20일선(그 밖은 10일선)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_up": 20}),
+                ("18-G 18-F + 체결일 저가로 손절 좁히기 없음", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_up": 20, "stop_mode": "no_daylow"}),
+                ("18-H 18-F + 손절 = 진입가−2×ATR (저가 좁히기 없음)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_up": 20, "stop_mode": "atr2"}),
+                ("18-I 18-F + 손절 = 계획 손절만", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_up": 20, "stop_mode": "plan"}),
                 ("38 단타: 진입가 지정가 · 최대 3일 · +1R 전량 · 종가 5일선 이탈 정리", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "day3": True}),
                 ("18-E 18-A + 절반 익절 뒤 20일선 이탈 정리", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_ma": 20}),
                 ("19 16번 + 업종 추세로 매수 결정(지수는 비중만)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "group_gate": "sector"}),
