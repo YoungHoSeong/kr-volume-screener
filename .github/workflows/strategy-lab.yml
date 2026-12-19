@@ -46,6 +46,12 @@ jobs:
         env:
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
         run: python krx_stats.py --json results/data_status.json
+      - name: Run 역매공파 lab
+        if: ${{ inputs.only == 'dante' }}
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+          TZ: Asia/Seoul
+        run: python dante_lab.py --start ${{ inputs.start }} --out results/lab
       - name: Run BNF lab
         if: ${{ startsWith(inputs.only, 'bnf') }}
         env:
