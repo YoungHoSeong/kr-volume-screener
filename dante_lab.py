@@ -163,11 +163,63 @@ def portfolio(t: pd.DataFrame, F, W, slots=6, risk=0.02, cap=10_000_000):
             "연도별": {k: round(float(v), 4) for k, v in yr.items()}}
 
 
+def retest(F, sig, bh, mode, n=10, zone=0.03):
+    """돌파 뒤 지지 확인 신호.
+    mode "지지": 돌파 후 n일 안에 저가가 박스 상단 +zone 안으로 되돌림이 오고, 그날 종가가 박스 상단 위(지지 확인).
+                 그 사이 종가가 박스 안으로 다시 들어가면 실패로 버림. 신호일 = 지지 확인한 날 → 다음날 시가 매수,
+                 손절 = 지지 확인한 날 저가 −0.5% 와 박스 상단 −3% 중 낮은 값.
+    mode "3일":  돌파 후 3일 종가가 모두 박스 상단 위 → 3일째 신호, 손절 = 박스 상단 −3%."""
+    c, l_ = F["c"].to_numpy(float), F["l"].to_numpy(float)
+    S, B = sig.to_numpy(), bh.to_numpy(float)
+    T, N = S.shape
+    out = np.zeros_like(S, dtype=bool)
+    stp = np.full(S.shape, np.nan)
+    for i, j in zip(*np.nonzero(S)):
+        top = B[i, j]
+        if not np.isfinite(top):
+            continue
+        if mode == "3일":
+            if i + 3 < T and np.all(c[i + 1:i + 4, j] >= top):
+                out[i + 3, j] = True
+                stp[i + 3, j] = top * 0.97
+            continue
+        for k in range(i + 1, min(T, i + 1 + n)):
+            if c[k, j] < top:                                   # 박스 안으로 다시 들어감 = 가짜 돌파
+                break
+            if l_[k, j] <= top * (1 + zone):                    # 박스 상단까지 되돌림 + 종가는 위 = 지지
+                out[k, j] = True
+                stp[k, j] = min(l_[k, j] * 0.995, top * 0.97)
+                break
+    return (pd.DataFrame(out, index=sig.index, columns=sig.columns),
+            pd.DataFrame(stp, index=sig.index, columns=sig.columns))
+
+
+def _one_rt(task):
+    key, (w, rng, k, man), mode, ex, up_only = task
+    F, W, start, end, ma10, ma60 = _G
+    sig, bl, liq = signals(F, W, w, rng, k, man)
+    bh = F["h"].rolling(w, min_periods=w).max().shift(1)
+    s2, sp = retest(F, sig, bh, mode)
+    if up_only:                                                 # 지수가 하락장이 아닌 날만
+        dn = SL._down_days(F["c"].index)
+        if dn is not None:
+            s2 = s2 & ~dn.reindex(s2.index).fillna(False).to_numpy()[:, None]
+    n_brk = int(sig.loc[start:end].to_numpy().sum())
+    t = sim(s2, sp, F, W, ma10, ma60, start, end, ex)
+    if len(t) < 30:
+        return key, None, None, n_brk
+    b = baseline(s2, liq, sp, F, W, ma10, ma60, start, end, ex)
+    yr = {y: round(float(g["수익률"].mean()), 4) for y, g in t.groupby(t["신호일"].str[:4])}
+    return key, {"성적": SL.metrics(t), "기준선": SL.metrics(b), "연도별_평균": yr, "구간": SL.by_window(t),
+                 "청산": t["청산"].value_counts().to_dict(), "돌파수": n_brk}, t, n_brk
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", default="20190603")
     ap.add_argument("--end", default=pd.Timestamp.now(tz="Asia/Seoul").strftime("%Y%m%d"))
     ap.add_argument("--out", default="results/lab")
+    ap.add_argument("--retest", action="store_true", help="돌파 후 지지 확인 진입만 검증")
     a = ap.parse_args()
     W = SL.load("20180101", a.end)                  # 224일선·역배열 판단용 앞쪽 1년 반
     F = SL.features(W)
@@ -175,6 +227,8 @@ def main():
     ma60 = F["c"].rolling(60, min_periods=50).mean()
     global _G
     _G = (F, W, a.start, a.end, ma10, ma60)
+    if a.retest:
+        return run_retest(a, F, W)
     tasks = []
     for w in (20, 40, 60):
         for rng in (0.15, 0.25):
@@ -219,6 +273,54 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "dante.json").write_text(json.dumps({"기간": [a.start, a.end], "결과": res, "계좌": pf, "통과": [k for _, k in ok]},
                                                ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+
+
+
+def run_retest(a, F, W):
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    tasks = []
+    for w in (20, 40, 60):
+        for rng in (0.15, 0.25):
+            for man in (120, 224):
+                for mode in ("지지", "3일"):
+                    for ex in ("A", "L"):
+                        for up in (False, True):
+                            tasks.append((f"박스{w}일·폭{int(rng*100)}%·{man}일선·{mode}확인·청산{ex}" + ("·하락장제외" if up else ""),
+                                          (w, rng, 3, man), mode, ex, up))
+    n = max(1, os.cpu_count() or 1)
+    log(f"[단테 지지] 변형 {len(tasks)}개 · 동시 {n}")
+    res, trades = {}, {}
+    with ProcessPoolExecutor(n, mp_context=mp.get_context("fork")) as ex_:
+        for key, v, t, nb in ex_.map(_one_rt, tasks):
+            if v is None:
+                log(f"[단테 지지 {key}] 돌파 {nb} · 지지 확인 30건 미만")
+                continue
+            res[key], trades[key] = v, t
+            mt, mb, yr = v["성적"], v["기준선"], v["연도별_평균"]
+            log(f"[단테 지지 {key}] 돌파 {nb} → 매수 {mt['거래수']} · 승률 {mt['승률']} · 평균 {mt['기대값']:+.2%} "
+                f"(기준선 {mb.get('기대값', 0):+.2%}) · 플러스 연도 {sum(r > 0 for r in yr.values())}/{len(yr)} · PF {mt.get('PF')}")
+    ok = []
+    for k_, v in res.items():
+        mt, mb, yr = v["성적"], v["기준선"], v["연도별_평균"]
+        x = [r for y, r in yr.items() if y != "2020"]
+        p = (mt["기대값"] - mb.get("기대값", 0) >= 0.003 and sum(r > 0 for r in yr.values()) >= len(yr) * 2 / 3
+             and (np.mean(x) if x else -1) > 0 and mt["거래수"] >= 60)
+        v["통과"] = bool(p)
+        if p:
+            ok.append((mt["기대값"], k_))
+    ok.sort(reverse=True)
+    log(f"[단테 지지 판정] 통과 {len(ok)}/{len(res)}" + ("" if not ok else " · 최고 " + ", ".join(f"{k} {e:+.2%}" for e, k in ok[:3])))
+    top = [k for _, k in ok[:6]] or [k for k, _ in sorted(res.items(), key=lambda kv: -kv[1]["성적"]["기대값"])[:4]]
+    pf = {}
+    for k_ in top:
+        pf[k_] = v = portfolio(trades[k_], F, W)
+        log(f"[단테 지지 계좌 {k_}] 누적 {v['누적']:+.1%} · MDD {v['최대낙폭']:+.1%} · 매매 {v['매매']} · "
+            + " ".join(f"{y[2:]}:{r:+.0%}" for y, r in v["연도별"].items()))
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "dante_retest.json").write_text(json.dumps({"결과": res, "계좌": pf, "통과": [k for _, k in ok]},
+                                                      ensure_ascii=False, indent=1, default=str), encoding="utf-8")
 
 
 if __name__ == "__main__":
