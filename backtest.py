@@ -180,7 +180,7 @@ class _SigCheckpoint:
     """백테스트 신호 체크포인트 (cache/btsig/<규칙 지문>.enc, data-cache 브랜치에 암호화 보관).
     규칙 지문 = 신호를 만드는 코드 파일들의 해시. 코드가 바뀌면 새 지문이라 옛 신호를 쓰지 않는다."""
 
-    LEGACY: dict = {"90f15440648b": "3decbce29654", "25cb992837a6": "3decbce29654", "746a7a51be74": "3decbce29654", "16750f744dfe": "3decbce29654"}   # 새 지문 → 같은 신호 코드의 옛 지문 (지문 계산 방식 변경 전 체크포인트 재사용)
+    LEGACY: dict = {"90f15440648b": "3decbce29654", "25cb992837a6": "3decbce29654", "746a7a51be74": "3decbce29654", "16750f744dfe": "3decbce29654", "a49f17ac36ef": "3decbce29654"}   # 새 지문 → 같은 신호 코드의 옛 지문 (지문 계산 방식 변경 전 체크포인트 재사용)
     FILES = ("backtest.py", "screener.py", "expert_rules.py", "patterns.py", "levels.py", "groups.py", "fundamentals.py")
 
     def __init__(self):
@@ -1528,6 +1528,13 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, sta
         else:
             for t_ in tasks:
                 res_[(t_[0], t_[2])] = _sim_task(t_)
+        if os.getenv("BT_DUMP_TRADES"):                 # 국면별 기법 전환 검증용: 지정 시나리오의 전체 기간 매매 목록 (암호화 결과에만 저장)
+            for sname, kw in scen:
+                if sname.split()[0] in os.getenv("BT_DUMP_TRADES").split(","):
+                    _, tr_ = portfolio_sim(allsig, hist, idx, test_days, **kw)
+                    dp = Path("results/lab"); dp.mkdir(parents=True, exist_ok=True)
+                    pd.DataFrame(tr_).to_csv(dp / f"trades_{sname.split()[0]}.csv.gz", index=False, encoding="utf-8-sig")
+                    log(f"[매매 목록] {sname.split()[0]} {len(tr_)}건 저장")
         for wname, wdays in windows.items():
             summary["포트폴리오_비교"][wname] = {}
             for sname, kw in scen:

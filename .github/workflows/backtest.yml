@@ -20,6 +20,9 @@ on:
         description: "시작일을 줬을 때 연도별로 나눠 신호를 동시에 계산 (빠름)"
         type: boolean
         default: true
+      dump_trades:
+        description: "매매 목록 저장할 시나리오 번호 (예: 18-F, 국면별 전환 검증용)"
+        default: ""
       reanalyze:
         description: "시세 재수집 없이 저장된 신호로 조건 검증만 재계산"
         type: boolean
@@ -130,6 +133,7 @@ jobs:
           DART_API_KEY: ${{ secrets.DART_API_KEY }}
           DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
           BT_SCENARIOS: ${{ inputs.scenarios }}
+          BT_DUMP_TRADES: ${{ inputs.dump_trades }}
           TZ: Asia/Seoul
         run: |
           set -o pipefail
