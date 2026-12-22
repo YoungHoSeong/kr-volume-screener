@@ -337,6 +337,16 @@ def telegram_text(out: dict) -> str:
         mv = [x for x in us.get("섹터", []) if abs(x["등락"]) >= 0.015]
         if mv:
             L_.append("  섹터: " + " · ".join(f"{x['그룹']} {P(x['등락'])}" for x in mv[:5]))
+    bp = RESULTS / str(out.get("기준일")) / "bnf_candidates.csv"           # 운영 규칙 B: 하락장 급락 투매 후보
+    if bp.exists():
+        try:
+            bc = pd.read_csv(bp, dtype={"종목코드": str})
+        except Exception:  # noqa: BLE001
+            bc = pd.DataFrame()
+        if len(bc):
+            L_.append(f"🔻 급락 투매 후보 {len(bc)} (오늘 시가 · 종목당 1/12 · 손절 −15% · 25일선 복귀 시 매도)")
+            for _, r in bc.head(6).iterrows():
+                L_.append(f"   {r['종목명']} 종가 {float(r['신호종가']):,.0f} · {r['진입근거']} · 25일선 {float(r['목표']):,.0f}")
     hs = out.get("보유") or []
     if hs:
         L_.append("📌 보유 종목 (손절선 · 현재)")

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 import sys
 from pathlib import Path
@@ -246,7 +247,10 @@ def main():
     if src:
         brief += "\n\n### 출처\n" + "\n".join(f"- [{s['title']}]({s['url']})" for s in src[:15])
     brief += f"\n\n_모델: {GW_MODEL + ' (게이트웨이, 웹 검색 없음)' if use_gw else MODEL}_"
-    (d / "ai_brief.md").write_text(brief, encoding="utf-8")
+    old = (d / "ai_brief.md").read_text(encoding="utf-8") if (d / "ai_brief.md").exists() else ""
+    keep = re.findall(r"(<!-- (\w+) -->.*?<!-- \2 -->)", old, flags=re.S)   # 급락 투매·오늘 관찰 등 다른 단계가 붙인 섹션은 보존
+    head = "".join(k[0] + "\n\n" for k in keep)
+    (d / "ai_brief.md").write_text(head + brief, encoding="utf-8")
     (d / "ai_telegram.txt").write_text(tele or brief[:1200], encoding="utf-8")
     print(f"AI 브리핑 작성: {d / 'ai_brief.md'} ({len(brief)}자, 출처 {len(src)})", file=sys.stderr)
 

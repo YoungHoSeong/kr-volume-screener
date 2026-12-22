@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 # 매매 규칙이 바뀌면 올린다 (같은 숫자라도 규칙이 다르면 비교하면 안 되므로)
-RULE_VERSION = "2026.12.14-18F-limit+trail10/20"
+RULE_VERSION = "2026.12.23-B-18F+crash(1/12)"
 
 
 def code_sha() -> str:

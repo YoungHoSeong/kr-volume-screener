@@ -1,5 +1,5 @@
 """
-급락 투매(BNF) 가상매매 계좌 — 12/14 검증(bnf_lab.py)의 계좌 시뮬레이션 최고 조건을 실전 기록으로 쌓는다.
+급락 투매(BNF) 계좌 — 12/23부터 운영 규칙 B의 하락장 매수분(국면별 기법 전환 검증 regime_lab.py: 7년 +180%, 운영만 +44%).
 
 규칙 (운영 규칙이 아닌 관찰용 계좌)
 - 신호: 코스피가 하락장(종가 < 60일선, 20일선 < 60일선)인 날, 평소(직전 20일) 거래대금 50억 이상 보통주 중
@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import sys
 from datetime import datetime, timedelta
 
@@ -28,6 +29,12 @@ import paper as P
 NAME = "급락 투매(BNF)"
 START = "20261214"                  # 첫 신호일
 BAND, STOP, SLOTS, HOLD, MIN_VAL = -0.30, -0.15, 6, 5, 5e9
+# 12/23 운영 규칙 B 채택: 하락장 매수분. 실전 기록이 쌓일 때까지 종목당 1/12 (그 전 기록은 1/6)
+B_FROM, B_WEIGHT = "20261223", 1 / 12
+
+
+def weight(d: str) -> float:
+    return B_WEIGHT if d >= B_FROM else 1 / SLOTS
 PX = P.PAPER / "bnf_px.csv"
 COST = P.COST
 
@@ -100,7 +107,7 @@ def replay(px: pd.DataFrame, cal: list[str], down: dict, names) -> tuple[pd.Data
                 row.update(상태="미체결", 사유="거래정지")
                 continue
             tot = cash + sum(pp["q"] * (c[k].loc[:cal[i - 1]].dropna().iloc[-1]) for k, pp in pos.items())
-            q = int(min(tot / SLOTS, cash) / (e * (1 + COST / 2)))
+            q = int(min(tot * weight(d), cash) / (e * (1 + COST / 2)))
             if q <= 0:
                 row.update(상태="건너뜀", 사유="현금 부족")
                 continue
@@ -141,7 +148,7 @@ def replay(px: pd.DataFrame, cal: list[str], down: dict, names) -> tuple[pd.Data
                        "시장": px.loc[(px["날짜"] == d) & (px["종목코드"] == t), "시장"].iloc[0], "전략": "bnf",
                        "전략명": NAME, "국면": "하락장", "신호종가": round(c.at[d, t], 2), "진입": None,
                        "손절": None, "목표": round(ma25.at[d, t], 2), "진입근거": f"25일선 대비 {dv:+.0%}",
-                       "상태": "주문 대기", "사유": None, "주문방식": "다음날 시가", "비중상한": round(1 / SLOTS, 3)}
+                       "상태": "주문 대기", "사유": None, "주문방식": "다음날 시가", "비중상한": round(weight(d), 3)}
                 rows.append(row)
                 pend.append((t, row))
                 if len(pend) >= SLOTS - len(pos):
@@ -212,8 +219,38 @@ def main():
         df = df.copy()
         df.insert(0, "계좌", NAME)
         pd.concat([old, df.astype(str).replace({"nan": None, "None": None})], ignore_index=True).to_csv(p, index=False, encoding="utf-8-sig")
+    write_candidates(led, cal[-1], down.get(cal[-1], False))
     st_ = led["상태"].value_counts().to_dict() if len(led) else {}
     log(f"[BNF 계좌] 하락장 {'예' if down.get(cal[-1]) else '아니오'} · 주문 {len(led)}건 · 상태 {st_}")
+
+
+
+def write_candidates(led: pd.DataFrame, day: str, is_down: bool):
+    """운영 규칙 B: 하락장인 날의 급락 투매 후보를 그날 결과 폴더와 AI 브리핑 맨 앞에 남긴다(대시보드·아침 브리핑·텔레그램)"""
+    out = P.RESULTS / day if hasattr(P, "RESULTS") else Path("results") / day
+    out.mkdir(parents=True, exist_ok=True)
+    c = led[(led["신호일"] == day) & (led["상태"] == "주문 대기")] if len(led) else led
+    cols = ["종목코드", "종목명", "시장", "신호종가", "목표", "진입근거"]
+    (c[cols] if len(c) else pd.DataFrame(columns=cols)).to_csv(out / "bnf_candidates.csv", index=False, encoding="utf-8-sig")
+    mark = "<!-- bnf -->"
+    p = out / "ai_brief.md"
+    old = p.read_text(encoding="utf-8") if p.exists() else ""
+    import re as _re
+    old = _re.sub(_re.escape(mark) + r".*?" + _re.escape(mark) + r"\n*", "", old, flags=_re.S)
+    if not is_down:
+        body = "## 🔻 하락장 급락 투매 (운영 규칙 B)\n\n오늘은 하락장이 아니라 급락 투매 매수는 쉽니다."
+    elif not len(c):
+        body = "## 🔻 하락장 급락 투매 (운영 규칙 B)\n\n하락장이지만 25일선보다 30% 넘게 빠진 종목(평소 거래대금 50억 이상)이 없습니다."
+    else:
+        L = ["## 🔻 하락장 급락 투매 후보 (운영 규칙 B)", "",
+             f"**내일 시가에 종목당 총자산의 {B_WEIGHT:.0%}({1 / B_WEIGHT:.0f}분의 1)** · 손절 = 체결가 −15% · "
+             "종가가 25일선 이상이면 다음날 시가 매도 · 아니면 5거래일 뒤 시가 매도. 7년 검증 최고 조건이라 실전은 더 낮을 수 있습니다.", ""]
+        for _, r in c.iterrows():
+            L.append(f"- **{r['종목명']}** ({r['종목코드']}) · 종가 {float(r['신호종가']):,.0f}원 · {r['진입근거']} · "
+                     f"25일선 {float(r['목표']):,.0f}원(복귀 목표) · 100만 원이면 손절 시 −15만 원, 25일선 복귀 시 "
+                     f"+{(float(r['목표']) / float(r['신호종가']) - 1) * 100:.0f}만 원 안팎")
+        body = "\n".join(L)
+    p.write_text(f"{mark}\n{body}\n{mark}\n\n{old.lstrip()}", encoding="utf-8")
 
 
 if __name__ == "__main__":
