@@ -180,7 +180,7 @@ class _SigCheckpoint:
     """백테스트 신호 체크포인트 (cache/btsig/<규칙 지문>.enc, data-cache 브랜치에 암호화 보관).
     규칙 지문 = 신호를 만드는 코드 파일들의 해시. 코드가 바뀌면 새 지문이라 옛 신호를 쓰지 않는다."""
 
-    LEGACY: dict = {"90f15440648b": "3decbce29654", "25cb992837a6": "3decbce29654", "746a7a51be74": "3decbce29654", "16750f744dfe": "3decbce29654", "a49f17ac36ef": "3decbce29654", "15b64c8612f0": "3decbce29654"}   # 새 지문 → 같은 신호 코드의 옛 지문 (지문 계산 방식 변경 전 체크포인트 재사용)
+    LEGACY: dict = {"90f15440648b": "3decbce29654", "25cb992837a6": "3decbce29654", "746a7a51be74": "3decbce29654", "16750f744dfe": "3decbce29654", "a49f17ac36ef": "3decbce29654", "15b64c8612f0": "3decbce29654", "83f6619bc87b": "3decbce29654"}   # 새 지문 → 같은 신호 코드의 옛 지문 (지문 계산 방식 변경 전 체크포인트 재사용)
     FILES = ("backtest.py", "screener.py", "expert_rules.py", "patterns.py", "levels.py", "groups.py", "fundamentals.py")
 
     def __init__(self):
@@ -816,9 +816,10 @@ def portfolio_sim(sig: pd.DataFrame, hist: dict, idx: dict, days: list[str], *, 
                             cash += qh * sp * (1 - COST_ROUNDTRIP); p["회수"] += qh * sp * (1 - COST_ROUNDTRIP); p["수량"] -= qh
                         p["절반매도"] = True
                         p["손절"] = max(p["손절"], p["매수가"])
-                    if first and not p.get("갭체크") and stop_mode in ("full", "full_atr"):   # 체결일 저가로 손절 한 번 더 좁힘
+                    if first and not p.get("갭체크") and stop_mode in ("full", "full_atr", "full_atr_nonup"):   # 체결일 저가로 손절 한 번 더 좁힘
                         nw = lo * 0.995
-                        if stop_mode == "full_atr" and p.get("ATR"):          # 하루 평균 변동폭(ATR)보다 좁게는 안 좁힌다
+                        floor_ = stop_mode == "full_atr" or (stop_mode == "full_atr_nonup" and p.get("국면") != "상승장")
+                        if floor_ and p.get("ATR"):          # 하루 평균 변동폭(ATR)보다 좁게는 안 좁힌다
                             nw = min(nw, p["매수가"] - p["ATR"])
                         p["손절"] = max(p["손절"], nw) if nw < p["매수가"] else p["손절"]
                     p["보유일"] += 1
@@ -1452,6 +1453,7 @@ def run(end: str, days: int, out_dir: Path, md: S.MarketData, cfg: S.Config, sta
                 ("18-F 18-A + 상승장에서만 20일선(그 밖은 10일선)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_up": 20}),
                 ("18-G 18-F + 체결일 저가로 손절 좁히기 없음", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_up": 20, "stop_mode": "no_daylow"}),
                 ("18-J 18-F + 저가로 좁히되 1×ATR보다 좁게는 안 함", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_up": 20, "stop_mode": "full_atr"}),
+                ("18-K 18-F + 상승장 아닐 때만 손절 1×ATR 하한", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_up": 20, "stop_mode": "full_atr_nonup"}),
                 ("18-H 18-F + 손절 = 진입가−2×ATR (저가 좁히기 없음)", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_up": 20, "stop_mode": "atr2"}),
                 ("18-I 18-F + 손절 = 계획 손절만", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "trail_up": 20, "stop_mode": "plan"}),
                 ("38 단타: 진입가 지정가 · 최대 3일 · +1R 전량 · 종가 5일선 이탈 정리", {"exclude": ("shot",) + NB, "regime": True, "max_pos": MAX_POS, "risk": RISK_PER_TRADE, "short": "A", "limit_all": True, "day3": True}),
