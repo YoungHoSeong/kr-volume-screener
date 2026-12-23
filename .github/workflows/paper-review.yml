@@ -1,0 +1,45 @@
+name: paper-review
+
+# 가상매매 계좌 매매 복기 (집계만 로그). 결과는 암호화 저장.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: paper-review
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Restore encrypted results
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: python vault.py unpack results.enc results
+      - name: Review trades
+        shell: bash
+        env:
+          KRX_ID: ${{ secrets.KRX_ID }}
+          KRX_PW: ${{ secrets.KRX_PW }}
+          TZ: Asia/Seoul
+        run: python paper_review.py "섹터·테마 기준" 2>&1 | sed '/로그인 ID/d'
+      - name: Save encrypted results
+        env:
+          DASHBOARD_PASSWORD: ${{ secrets.DASHBOARD_PASSWORD }}
+        run: |
+          bash save_results.sh "paper-review: $(TZ=Asia/Seoul date +%Y%m%d)"
+      - name: Redeploy dashboard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run site.yml --ref main
